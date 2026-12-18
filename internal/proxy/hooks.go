@@ -17,7 +17,7 @@ type Hooks interface {
 
 	// Gateway hooks
 	OnGatewayConnected(bridge GatewayBridge, url string)
-	OnGatewayDisconnected()
+	OnGatewayDisconnected(bridge GatewayBridge)
 	// OnGatewayServerEvent handles Discord -> Phoenix JSON payloads.
 	// Return (payload, drop). If drop==true, the event is not forwarded to Phoenix.
 	// extraEvents are additional JSON payloads to inject to Phoenix right after.

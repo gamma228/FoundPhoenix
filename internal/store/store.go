@@ -172,12 +172,15 @@ type persistedState struct {
 	LoggedEvents       []LoggedEvent                    `json:"logged_events"`
 	PersistedDeleted   map[string]*PersistedDeletedMsg  `json:"persisted_deleted"`
 	PersistedEdits     map[string]*PersistedEditHistory `json:"persisted_edits"`
+	Guilds             map[string]*GuildInfo            `json:"guilds,omitempty"`
+	DMChannels         map[string]string                `json:"dm_channels,omitempty"`
 	RelationshipEvents []RelationshipEvent              `json:"relationship_events"`
 	RememberedUsers    map[string]*RememberedUser       `json:"remembered_users"`
 	Streaks            map[string]*StreakRecord         `json:"streaks"`
 	VoiceStats         map[string]*VoiceStatRecord      `json:"voice_stats"`
 	LastVoiceGuildID   string                           `json:"last_voice_guild_id"`
 	LastVoiceChannelID string                           `json:"last_voice_channel_id"`
+	LastVoiceLabel     string                           `json:"last_voice_label,omitempty"`
 }
 
 type Store struct {
@@ -290,6 +293,12 @@ func (s *Store) load() {
 	if ps.PersistedEdits != nil {
 		s.PersistedEdits = ps.PersistedEdits
 	}
+	if ps.Guilds != nil {
+		s.Guilds = ps.Guilds
+	}
+	if ps.DMChannels != nil {
+		s.DMChannels = ps.DMChannels
+	}
 	s.RelationshipEvents = ps.RelationshipEvents
 	if ps.RememberedUsers != nil {
 		s.RememberedUsers = ps.RememberedUsers
@@ -302,6 +311,7 @@ func (s *Store) load() {
 	}
 	s.LastVoiceGuildID = ps.LastVoiceGuildID
 	s.LastVoiceChannelID = ps.LastVoiceChannelID
+	s.LastVoiceLabel = ps.LastVoiceLabel
 	// Sync PersistedInChat flags on loaded logged events
 	for i := range s.LoggedEvents {
 		_, exists := s.PersistedDeleted[s.LoggedEvents[i].MessageID]
@@ -318,12 +328,15 @@ func (s *Store) Save() {
 		LoggedEvents:       s.LoggedEvents,
 		PersistedDeleted:   s.PersistedDeleted,
 		PersistedEdits:     s.PersistedEdits,
+		Guilds:             s.Guilds,
+		DMChannels:         s.DMChannels,
 		RelationshipEvents: s.RelationshipEvents,
 		RememberedUsers:    s.RememberedUsers,
 		Streaks:            s.Streaks,
 		VoiceStats:         s.VoiceStats,
 		LastVoiceGuildID:   s.LastVoiceGuildID,
 		LastVoiceChannelID: s.LastVoiceChannelID,
+		LastVoiceLabel:     s.LastVoiceLabel,
 	}
 	s.mu.RUnlock()
 

@@ -36,6 +36,11 @@ type Engine struct {
 
 	lastPresMu sync.Mutex
 	lastPres   map[string]any
+
+	hydrateMu    sync.Mutex
+	hydrating    bool
+	streamMu     sync.Mutex
+	lastViewers  map[string]bool
 }
 
 func NewEngine(cfg *config.Config, st *store.Store, cmds *commands.Handler, notify func(title, body string)) *Engine {
@@ -72,8 +77,12 @@ func (e *Engine) OnGatewayConnected(bridge proxy.GatewayBridge, gwURL string) {
 	e.store.SetGatewayStatus(true, gwURL)
 }
 
-func (e *Engine) OnGatewayDisconnected() {
+func (e *Engine) OnGatewayDisconnected(bridge proxy.GatewayBridge) {
 	e.bridgeMu.Lock()
+	if e.bridge != bridge {
+		e.bridgeMu.Unlock()
+		return
+	}
 	e.bridge = nil
 	e.bridgeMu.Unlock()
 	e.store.SetGatewayStatus(false, "")
@@ -276,7 +285,11 @@ var (
 
 func (e *Engine) OnRESTRequest(req *http.Request, body []byte) ([]byte, *http.Response, bool) {
 	if auth := req.Header.Get("Authorization"); auth != "" && !strings.HasPrefix(auth, "Bot ") {
+		prev := e.store.GetAuthToken()
 		e.store.SetAuthToken(auth)
+		if prev == "" {
+			go e.hydrateMissingGuilds()
+		}
 	}
 
 	path := req.URL.Path
@@ -585,7 +598,12 @@ func (e *Engine) OnGatewayServerEvent(payload []byte) ([]byte, bool, [][]byte) {
 		}
 
 	case "GUILD_MEMBER_LIST_UPDATE", "GUILD_MEMBERS_CHUNK", "GUILD_MEMBER_UPDATE", "GUILD_MEMBER_ADD", "TYPING_START",
-		"USER_UPDATE", "RELATIONSHIP_ADD", "RELATIONSHIP_UPDATE", "CHANNEL_CREATE", "CHANNEL_UPDATE", "THREAD_LIST_SYNC":
+		"USER_UPDATE", "RELATIONSHIP_ADD", "RELATIONSHIP_UPDATE", "CHANNEL_CREATE", "CHANNEL_UPDATE", "THREAD_LIST_SYNC", "GUILD_UPDATE":
+		if evName == "CHANNEL_CREATE" || evName == "CHANNEL_UPDATE" {
+			e.upsertChannelFromMap(d)
+		} else if evName == "GUILD_UPDATE" {
+			e.handleGuildCreate(d)
+		}
 		e.ingestPresencesRecursive(d)
 		if e.decorateAnyJSON(d) {
 			frame["d"] = d
@@ -625,8 +643,7 @@ func (e *Engine) OnGatewayServerEvent(payload []byte) ([]byte, bool, [][]byte) {
 		e.handleStreamUpdate(d)
 
 	case "STREAM_DELETE":
-		e.store.WithLock(func(st *store.Store) { st.StreamViewers = nil })
-		e.store.Broadcast("stream_viewers", []string{})
+		e.handleStreamDelete(d)
 
 	case "MESSAGE_CREATE":
 		e.handleMessageCreate(d)
@@ -745,6 +762,22 @@ func (e *Engine) handleReady(d map[string]any) {
 		})
 	}
 
+	// Build user index from d["users"] (Discord Phoenix v9 normalizes users here instead of nesting them)
+	userByID := make(map[string]map[string]any)
+	if users, ok := d["users"].([]any); ok {
+		for _, item := range users {
+			if um, ok := item.(map[string]any); ok {
+				if uid, _ := um["id"].(string); uid != "" {
+					userByID[uid] = um
+					un, _ := um["username"].(string)
+					gn, _ := um["global_name"].(string)
+					av, _ := um["avatar"].(string)
+					go e.store.RememberUser(uid, un, gn, av, "")
+				}
+			}
+		}
+	}
+
 	if rels, ok := d["relationships"].([]any); ok {
 		e.store.WithLock(func(st *store.Store) {
 			for _, item := range rels {
@@ -752,12 +785,21 @@ func (e *Engine) handleReady(d map[string]any) {
 				if rm == nil {
 					continue
 				}
-				uid, _ := rm["id"].(string)
-				if u, ok := rm["user"].(map[string]any); ok {
+				uid, _ := rm["user_id"].(string)
+				if uid == "" {
+					uid, _ = rm["id"].(string)
+				}
+				u, _ := rm["user"].(map[string]any)
+				if u == nil {
+					u = userByID[uid]
+				}
+				if u != nil {
 					uname, _ := u["username"].(string)
 					gname, _ := u["global_name"].(string)
 					av, _ := u["avatar"].(string)
-					st.Friends[uid] = uname
+					if uname != "" {
+						st.Friends[uid] = uname
+					}
 					go e.store.RememberUser(uid, uname, gname, av, "")
 				}
 			}
@@ -773,23 +815,42 @@ func (e *Engine) handleReady(d map[string]any) {
 				}
 				cid, _ := cm["id"].(string)
 				name, _ := cm["name"].(string)
+				var names []string
 				if recs, ok := cm["recipients"].([]any); ok && len(recs) > 0 {
-					var names []string
 					for _, r := range recs {
 						if rm, ok := r.(map[string]any); ok {
 							un, _ := rm["username"].(string)
 							rid, _ := rm["id"].(string)
-							names = append(names, un)
-							if len(recs) == 1 {
+							if un != "" {
+								names = append(names, un)
+							}
+							if len(recs) == 1 && rid != "" {
 								st.DMRecipients[cid] = rid
 							}
 						}
 					}
-					if name == "" {
-						name = strings.Join(names, ", ")
+				} else if rids, ok := cm["recipient_ids"].([]any); ok && len(rids) > 0 {
+					for _, rawID := range rids {
+						rid, _ := rawID.(string)
+						if rid == "" {
+							continue
+						}
+						if len(rids) == 1 {
+							st.DMRecipients[cid] = rid
+						}
+						if u, ok := userByID[rid]; ok {
+							if gn, _ := u["global_name"].(string); gn != "" {
+								names = append(names, gn)
+							} else if un, _ := u["username"].(string); un != "" {
+								names = append(names, un)
+							}
+						}
 					}
 				}
-				if cid != "" {
+				if name == "" && len(names) > 0 {
+					name = strings.Join(names, ", ")
+				}
+				if cid != "" && name != "" {
 					st.DMChannels[cid] = name
 				}
 			}
@@ -823,13 +884,17 @@ func (e *Engine) handleReady(d map[string]any) {
 	}
 
 	if e.cfg.IsEnabled("VoiceRejoin") {
-		var lg, lc string
+		var lg, lc, savedLabel string
 		e.store.WithRLock(func(st *store.Store) {
 			lg = st.LastVoiceGuildID
 			lc = st.LastVoiceChannelID
+			savedLabel = st.LastVoiceLabel
 		})
 		if lc != "" {
 			label := e.store.ResolveChannelName(lg, lc)
+			if label == lc && savedLabel != "" {
+				label = savedLabel
+			}
 			e.store.WithLock(func(st *store.Store) {
 				st.LastVoiceLabel = label
 				st.PendingVoiceRejoin = true
@@ -838,7 +903,79 @@ func (e *Engine) handleReady(d map[string]any) {
 		}
 	}
 
+	// Hydrate any partial guilds (data_mode: "partial") via REST so ServerInfo, ShowHiddenChannels & RandomVoice always work!
+	go e.hydrateMissingGuilds()
+
 	e.store.Broadcast("ready", e.store.GetStats())
+}
+
+func parseChannelInfo(gid string, cm map[string]any) (store.ChannelInfo, bool) {
+	cid, _ := cm["id"].(string)
+	if cid == "" {
+		return store.ChannelInfo{}, false
+	}
+	if gid == "" {
+		gid, _ = cm["guild_id"].(string)
+	}
+	cname, _ := cm["name"].(string)
+	ctype, _ := cm["type"].(float64)
+	topic, _ := cm["topic"].(string)
+	parent, _ := cm["parent_id"].(string)
+	ulim, _ := cm["user_limit"].(float64)
+	br, _ := cm["bitrate"].(float64)
+
+	hidden := false
+	owCount := 0
+	if ows, ok := cm["permission_overwrites"].([]any); ok {
+		owCount = len(ows)
+		for _, ow := range ows {
+			if om, ok := ow.(map[string]any); ok {
+				owID, _ := om["id"].(string)
+				denyStr, _ := om["deny"].(string)
+				if owID == gid && denyStr != "" {
+					if denyInt, err := strconv.ParseInt(denyStr, 10, 64); err == nil && (denyInt&1024) != 0 {
+						hidden = true
+					}
+				}
+			}
+		}
+	}
+
+	return store.ChannelInfo{
+		ID:                   cid,
+		GuildID:              gid,
+		Name:                 cname,
+		Type:                 int(ctype),
+		Topic:                topic,
+		ParentID:             parent,
+		UserLimit:            int(ulim),
+		Bitrate:              int(br),
+		Hidden:               hidden,
+		PermissionOverwrites: owCount,
+	}, true
+}
+
+func (e *Engine) upsertChannelFromMap(cm map[string]any) {
+	gid, _ := cm["guild_id"].(string)
+	if gid == "" {
+		return
+	}
+	ch, ok := parseChannelInfo(gid, cm)
+	if !ok {
+		return
+	}
+	e.store.WithLock(func(st *store.Store) {
+		g, exists := st.Guilds[gid]
+		if !exists {
+			g = &store.GuildInfo{ID: gid, Channels: make(map[string]store.ChannelInfo)}
+			st.Guilds[gid] = g
+		}
+		if g.Channels == nil {
+			g.Channels = make(map[string]store.ChannelInfo)
+		}
+		g.Channels[ch.ID] = ch
+	})
+	e.store.MarkDirty()
 }
 
 func (e *Engine) handleGuildCreate(d map[string]any) {
@@ -855,68 +992,67 @@ func (e *Engine) handleGuildCreate(d map[string]any) {
 	icon, _ := src["icon"].(string)
 	ownerID, _ := src["owner_id"].(string)
 	mc, _ := d["member_count"].(float64)
+	if mc == 0 {
+		mc, _ = src["approximate_member_count"].(float64)
+	}
 	tier, _ := src["premium_tier"].(float64)
 	boosts, _ := src["premium_subscription_count"].(float64)
 
-	chMap := make(map[string]store.ChannelInfo)
+	parsedChans := make(map[string]store.ChannelInfo)
 	if chans, ok := d["channels"].([]any); ok {
 		for _, c := range chans {
-			cm, _ := c.(map[string]any)
-			if cm == nil {
-				continue
-			}
-			cid, _ := cm["id"].(string)
-			cname, _ := cm["name"].(string)
-			ctype, _ := cm["type"].(float64)
-			topic, _ := cm["topic"].(string)
-			parent, _ := cm["parent_id"].(string)
-			ulim, _ := cm["user_limit"].(float64)
-			br, _ := cm["bitrate"].(float64)
-
-			hidden := false
-			owCount := 0
-			if ows, ok := cm["permission_overwrites"].([]any); ok {
-				owCount = len(ows)
-				for _, ow := range ows {
-					if om, ok := ow.(map[string]any); ok {
-						owID, _ := om["id"].(string)
-						denyStr, _ := om["deny"].(string)
-						if owID == gid && denyStr != "" {
-							if denyInt, err := strconv.ParseInt(denyStr, 10, 64); err == nil && (denyInt&1024) != 0 {
-								hidden = true
-							}
-						}
-					}
+			if cm, ok := c.(map[string]any); ok {
+				if ci, ok2 := parseChannelInfo(gid, cm); ok2 {
+					parsedChans[ci.ID] = ci
 				}
 			}
-
-			chMap[cid] = store.ChannelInfo{
-				ID:                   cid,
-				GuildID:              gid,
-				Name:                 cname,
-				Type:                 int(ctype),
-				Topic:                topic,
-				ParentID:             parent,
-				UserLimit:            int(ulim),
-				Bitrate:              int(br),
-				Hidden:               hidden,
-				PermissionOverwrites: owCount,
+		}
+	}
+	if pu, ok := d["partial_updates"].(map[string]any); ok {
+		if chans, ok := pu["channels"].([]any); ok {
+			for _, c := range chans {
+				if cm, ok := c.(map[string]any); ok {
+					if ci, ok2 := parseChannelInfo(gid, cm); ok2 {
+						parsedChans[ci.ID] = ci
+					}
+				}
 			}
 		}
 	}
 
+	// Merge into existing GuildInfo so data_mode:"partial" NEVER wipes previously hydrated name/channels!
 	e.store.WithLock(func(st *store.Store) {
-		st.Guilds[gid] = &store.GuildInfo{
-			ID:          gid,
-			Name:        name,
-			Icon:        icon,
-			OwnerID:     ownerID,
-			MemberCount: int(mc),
-			BoostTier:   int(tier),
-			BoostCount:  int(boosts),
-			Channels:    chMap,
+		g, exists := st.Guilds[gid]
+		if !exists {
+			g = &store.GuildInfo{ID: gid, Channels: make(map[string]store.ChannelInfo)}
+			st.Guilds[gid] = g
+		}
+		if g.Channels == nil {
+			g.Channels = make(map[string]store.ChannelInfo)
+		}
+		if name != "" {
+			g.Name = name
+		}
+		if icon != "" {
+			g.Icon = icon
+		}
+		if ownerID != "" {
+			g.OwnerID = ownerID
+		}
+		if int(mc) > 0 {
+			g.MemberCount = int(mc)
+		}
+		if int(tier) > 0 {
+			g.BoostTier = int(tier)
+		}
+		if int(boosts) > 0 {
+			g.BoostCount = int(boosts)
+		}
+		for cid, ci := range parsedChans {
+			g.Channels[cid] = ci
 		}
 	})
+	e.store.MarkDirty()
 
 	if vss, ok := d["voice_states"].([]any); ok {
 		for _, vs := range vss {
@@ -926,6 +1062,99 @@ func (e *Engine) handleGuildCreate(d map[string]any) {
 			}
 		}
 	}
+}
+
+func (e *Engine) hydrateMissingGuilds() {
+	if e.store.GetAuthToken() == "" {
+		return
+	}
+	e.hydrateMu.Lock()
+	if e.hydrating {
+		e.hydrateMu.Unlock()
+		return
+	}
+	e.hydrating = true
+	e.hydrateMu.Unlock()
+	defer func() {
+		e.hydrateMu.Lock()
+		e.hydrating = false
+		e.hydrateMu.Unlock()
+	}()
+
+	var missing []string
+	e.store.WithRLock(func(st *store.Store) {
+		for gid, g := range st.Guilds {
+			if g.Name == "" || len(g.Channels) == 0 {
+				missing = append(missing, gid)
+			}
+		}
+	})
+	if len(missing) == 0 {
+		return
+	}
+	log.Printf("[Hydrate] fetching metadata & channels for %d partial guilds...", len(missing))
+	for _, gid := range missing {
+		e.hydrateSingleGuild(gid)
+		time.Sleep(260 * time.Millisecond) // polite rate-limit pacing
+	}
+	e.store.SaveAsync()
+	e.store.Broadcast("ready", e.store.GetStats())
+}
+
+func (e *Engine) hydrateSingleGuild(gid string) *store.GuildInfo {
+	if gid == "" || e.store.GetAuthToken() == "" {
+		return nil
+	}
+	if rawG, status, err := e.cmds.DiscordAPI(http.MethodGet, fmt.Sprintf("/guilds/%s?with_counts=true", gid), nil); err == nil && status == 200 {
+		var gm map[string]any
+		if json.Unmarshal(rawG, &gm) == nil {
+			e.handleGuildCreate(gm)
+		}
+	}
+	if rawC, status, err := e.cmds.DiscordAPI(http.MethodGet, fmt.Sprintf("/guilds/%s/channels", gid), nil); err == nil && status == 200 {
+		var chans []any
+		if json.Unmarshal(rawC, &chans) == nil {
+			e.handleGuildCreate(map[string]any{"id": gid, "channels": chans})
+		}
+	}
+	var out *store.GuildInfo
+	e.store.WithRLock(func(st *store.Store) {
+		if g, ok := st.Guilds[gid]; ok {
+			cp := *g
+			out = &cp
+		}
+	})
+	return out
+}
+
+func (e *Engine) resolveGuildForChannel(channelID string) *store.GuildInfo {
+	var found *store.GuildInfo
+	e.store.WithRLock(func(st *store.Store) {
+		for _, g := range st.Guilds {
+			if _, ok := g.Channels[channelID]; ok && g.Name != "" {
+				cp := *g
+				found = &cp
+				break
+			}
+		}
+	})
+	if found != nil {
+		return found
+	}
+	// On-demand REST resolution so !serverinfo & !hidden ALWAYS work even on partial guilds!
+	rawCh, status, err := e.cmds.DiscordAPI(http.MethodGet, "/channels/"+channelID, nil)
+	if err != nil || status != 200 {
+		return nil
+	}
+	var chObj map[string]any
+	if json.Unmarshal(rawCh, &chObj) != nil {
+		return nil
+	}
+	gid, _ := chObj["guild_id"].(string)
+	if gid == "" {
+		return nil
+	}
+	return e.hydrateSingleGuild(gid)
 }
 
 func (e *Engine) handleGuildDelete(d map[string]any) {
@@ -1165,23 +1394,49 @@ func (e *Engine) handleStreamUpdate(d map[string]any) {
 	}
 
 	rawViewers, _ := d["viewer_ids"].([]any)
+	curSet := make(map[string]bool, len(rawViewers))
 	var viewerNames []string
+	var newlyJoined []string
+
+	e.streamMu.Lock()
+	if e.lastViewers == nil {
+		e.lastViewers = make(map[string]bool)
+	}
 	for _, v := range rawViewers {
 		if id, ok := v.(string); ok {
-			viewerNames = append(viewerNames, e.store.ResolveUserName(id))
+			curSet[id] = true
+			name := e.store.ResolveUserName(id)
+			viewerNames = append(viewerNames, name)
+			if !e.lastViewers[id] {
+				newlyJoined = append(newlyJoined, name)
+			}
 		}
 	}
+	e.lastViewers = curSet
+	e.streamMu.Unlock()
 
-	var prevLen int
 	e.store.WithLock(func(st *store.Store) {
-		prevLen = len(st.StreamViewers)
 		st.StreamViewers = viewerNames
 	})
 	e.store.Broadcast("stream_viewers", viewerNames)
 
-	if len(viewerNames) > prevLen && len(viewerNames) > 0 {
-		e.toast("WhosWatching", "Смотрят твой стрим: "+strings.Join(viewerNames, ", "))
+	if len(newlyJoined) > 0 {
+		e.toast("WhosWatching", "Подключился к твоему стриму: "+strings.Join(newlyJoined, ", "))
 	}
+}
+
+func (e *Engine) handleStreamDelete(d map[string]any) {
+	sk, _ := d["stream_key"].(string)
+	var selfID string
+	e.store.WithRLock(func(st *store.Store) { selfID = st.SelfID })
+	if selfID != "" && sk != "" && !strings.HasSuffix(sk, ":"+selfID) {
+		return
+	}
+	e.streamMu.Lock()
+	e.lastViewers = make(map[string]bool)
+	e.streamMu.Unlock()
+	e.store.WithLock(func(st *store.Store) { st.StreamViewers = nil })
+	e.store.Broadcast("stream_viewers", []string{})
 }
 
 func (e *Engine) handleMessageCreate(d map[string]any) {
@@ -1555,6 +1810,24 @@ func (e *Engine) cacheMessageMap(d map[string]any) *store.CachedMessage {
 	return msg
 }
 
+func (e *Engine) fetchMessageFromREST(channelID, msgID string) *store.CachedMessage {
+	raw, status, err := e.cmds.DiscordAPI(http.MethodGet, fmt.Sprintf("/channels/%s/messages?around=%s&limit=1", channelID, msgID), nil)
+	if err != nil || status != 200 {
+		return nil
+	}
+	var msgs []map[string]any
+	if json.Unmarshal(raw, &msgs) != nil {
+		return nil
+	}
+	for _, m := range msgs {
+		cached := e.cacheMessageMap(m)
+		if cached != nil && cached.ID == msgID {
+			return cached
+		}
+	}
+	return nil
+}
+
 // ==================== CHAT COMMANDS & LOCAL NATIVE EMBEDS ====================
 
 func (e *Engine) handleSed(channelID, expr string) (string, bool) {
@@ -1598,14 +1871,13 @@ func (e *Engine) handleSed(channelID, expr string) (string, bool) {
 		}
 	}
 
-	go func() {
-		_, _, err := e.cmds.DiscordAPI(http.MethodPatch, fmt.Sprintf("/channels/%s/messages/%s", channelID, last.ID), map[string]any{
-			"content": updated,
-		})
-		if err != nil {
-			log.Printf("[SedEnhanced] patch failed: %v", err)
-		}
-	}()
+	_, status, err := e.cmds.DiscordAPI(http.MethodPatch, fmt.Sprintf("/channels/%s/messages/%s", channelID, last.ID), map[string]any{
+		"content": updated,
+	})
+	if err != nil || status >= 300 {
+		log.Printf("[SedEnhanced] patch failed (status=%d): %v", status, err)
+		return "", false
+	}
 	e.store.IncCommandsRun()
 	return updated, true
 }
@@ -1624,6 +1896,10 @@ func (e *Engine) handleChatCommand(channelID, nonce, trimmed string, payload map
 	if mr, ok := payload["message_reference"].(map[string]any); ok {
 		if mid, ok := mr["message_id"].(string); ok {
 			refMsg = e.store.GetMessage(mid)
+			if refMsg == nil {
+				// Fallback to REST so reply commands work on older messages not yet in RAM cache!
+				refMsg = e.fetchMessageFromREST(channelID, mid)
+			}
 		}
 	}
 
@@ -1803,32 +2079,28 @@ func (e *Engine) handleChatCommand(channelID, nonce, trimmed string, payload map
 
 	case "serverinfo", "hidden":
 		e.store.IncCommandsRun()
-		var guild *store.GuildInfo
-		e.store.WithRLock(func(st *store.Store) {
-			for _, g := range st.Guilds {
-				if _, ok := g.Channels[channelID]; ok {
-					guild = g
-					break
-				}
-			}
-		})
+		guild := e.resolveGuildForChannel(channelID)
 		if guild == nil {
-			return "", e.localEmbedResponse(channelID, nonce, "ServerInfo", "Команда работает в каналах сервера (не в ЛС).", 0xF0B232, "")
+			return "", e.localEmbedResponse(channelID, nonce, "ServerInfo", "Команда работает в каналах сервера (не в ЛС). Если это сервер — проверь подключение прокси.", 0xF0B232, "")
 		}
 		var hiddenList []string
 		voiceCount := 0
+		textCount := 0
 		for _, ch := range guild.Channels {
-			if ch.Type == 2 {
+			if ch.Type == 2 || ch.Type == 13 {
 				voiceCount++
+			} else if ch.Type == 0 || ch.Type == 5 || ch.Type == 15 {
+				textCount++
 			}
 			if ch.Hidden {
 				icon := "#"
-				if ch.Type == 2 {
+				if ch.Type == 2 || ch.Type == 13 {
 					icon = "🔊 "
 				}
 				hiddenList = append(hiddenList, fmt.Sprintf("🔒 `%s%s` (`%s`)", icon, ch.Name, ch.ID))
 			}
 		}
+		sort.Strings(hiddenList)
 		if cmd == "hidden" {
 			desc := "Скрытых/ограниченных каналов не найдено."
 			if len(hiddenList) > 0 {
@@ -1839,11 +2111,19 @@ func (e *Engine) handleChatCommand(channelID, nonce, trimmed string, payload map
 			}
 			return "", e.localEmbedResponse(channelID, nonce, "🔒 ShowHiddenChannels • "+guild.Name, desc, 0xFF6B35, "")
 		}
+		iconURL := ""
+		if guild.Icon != "" {
+			ext := "png"
+			if strings.HasPrefix(guild.Icon, "a_") {
+				ext = "gif"
+			}
+			iconURL = fmt.Sprintf("https://cdn.discordapp.com/icons/%s/%s.%s?size=256", guild.ID, guild.Icon, ext)
+		}
 		desc := fmt.Sprintf(
-			"**ID:** `%s`\n**Владелец:** <@%s>\n**Участников:** %d\n**Бусты:** Уровень %d (%d)\n**Каналов:** %d (голосовых: %d, скрытых: %d)",
-			guild.ID, guild.OwnerID, guild.MemberCount, guild.BoostTier, guild.BoostCount, len(guild.Channels), voiceCount, len(hiddenList),
+			"**ID:** `%s`\n**Владелец:** <@%s>\n**Участников:** %d\n**Бусты:** Уровень %d (%d)\n**Каналов:** %d (текстовых: %d, голосовых: %d, скрытых: %d)",
+			guild.ID, guild.OwnerID, guild.MemberCount, guild.BoostTier, guild.BoostCount, len(guild.Channels), textCount, voiceCount, len(hiddenList),
 		)
-		return "", e.localEmbedResponse(channelID, nonce, "📊 ServerInfo • "+guild.Name, desc, 0x5865F2, "")
+		return "", e.localEmbedResponse(channelID, nonce, "📊 ServerInfo • "+guild.Name, desc, 0x5865F2, iconURL)
 
 	case "deafen":
 		e.store.IncCommandsRun()

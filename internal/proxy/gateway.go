@@ -211,6 +211,7 @@ func (p *Server) handleWebSocket(w http.ResponseWriter, r *http.Request, targetH
 		return
 	}
 
+	isMainGateway := strings.Contains(strings.ToLower(targetHost), "gateway") && !strings.Contains(strings.ToLower(targetHost), "remote-auth")
 	session, err := newGatewaySession(clientConn, upstreamConn, compressMode)
 	if err != nil {
 		log.Printf("[Gateway] session init failed: %v", err)
@@ -218,12 +219,11 @@ func (p *Server) handleWebSocket(w http.ResponseWriter, r *http.Request, targetH
 	}
 	defer func() {
 		session.markDisconnected()
-		if p.hooks != nil {
-			p.hooks.OnGatewayDisconnected()
+		if isMainGateway && p.hooks != nil {
+			p.hooks.OnGatewayDisconnected(session)
 		}
 	}()
 
-	isMainGateway := strings.Contains(strings.ToLower(targetHost), "gateway") && !strings.Contains(strings.ToLower(targetHost), "remote-auth")
 	if isMainGateway && p.hooks != nil {
 		p.hooks.OnGatewayConnected(session, upstreamURL.String())
 	}

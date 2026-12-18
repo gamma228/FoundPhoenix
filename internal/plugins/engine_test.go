@@ -262,7 +262,7 @@ func TestQuoteAndPetPetGenerators(t *testing.T) {
 	pngBytes, err := h.GenerateQuotePNG(&store.CachedMessage{
 		ID:         "1",
 		AuthorName: "FoundPhoenix",
-		Content:    "Native Rust Discord client with custom plugins!",
+		Content:    "Привет мир! Native Rust Discord client with Cyrillic quotes!",
 		Timestamp:  time.Now(),
 	})
 	if err != nil || len(pngBytes) < 500 || !bytes.HasPrefix(pngBytes, []byte{0x89, 'P', 'N', 'G'}) {
@@ -272,5 +272,59 @@ func TestQuoteAndPetPetGenerators(t *testing.T) {
 	gifBytes, err := h.GeneratePetPetGIF("", "")
 	if err != nil || len(gifBytes) < 500 || !bytes.HasPrefix(gifBytes, []byte("GIF89a")) {
 		t.Fatalf("invalid PetPet GIF generated: err=%v len=%d", err, len(gifBytes))
+	}
+}
+
+type fakeBridge struct{ connected bool }
+
+func (f *fakeBridge) SendToUpstream(p []byte) error { return nil }
+func (f *fakeBridge) SendToClient(p []byte) error   { return nil }
+func (f *fakeBridge) IsConnected() bool             { return f.connected }
+
+func TestAuditFixesPartialGuildsReadyUsersAndReconnectRace(t *testing.T) {
+	eng, _, st := setupTestEngine(t)
+
+	// 1. Reconnect race: old bridge closing MUST NOT wipe newer bridge
+	b1 := &fakeBridge{connected: true}
+	b2 := &fakeBridge{connected: true}
+	eng.OnGatewayConnected(b1, "wss://gw1")
+	eng.OnGatewayConnected(b2, "wss://gw2")
+	eng.OnGatewayDisconnected(b1)
+	if !st.GetStats()["gateway_connected"].(bool) {
+		t.Fatalf("stale bridge disconnect wiped active gateway_connected state")
+	}
+
+	// 2. Partial guild MUST NOT overwrite hydrated guild name & channels
+	eng.handleGuildCreate(map[string]any{
+		"id": "g100", "name": "My Server", "owner_id": "u1", "member_count": float64(50),
+		"channels": []any{map[string]any{"id": "ch1", "name": "general", "type": float64(0)}},
+	})
+	eng.handleGuildCreate(map[string]any{
+		"id": "g100", "data_mode": "partial", "member_count": float64(55),
+	})
+	st.WithRLock(func(s *store.Store) {
+		g := s.Guilds["g100"]
+		if g == nil || g.Name != "My Server" || len(g.Channels) != 1 || g.MemberCount != 55 {
+			t.Fatalf("partial guild overwrote hydrated data: %+v", g)
+		}
+	})
+
+	// 3. READY normalized users[] + recipient_ids + relationships
+	ready := []byte(`{"op":0,"t":"READY","s":1,"d":{"user":{"id":"111","username":"me"},"users":[{"id":"555","username":"kate","global_name":"Kate"}],"relationships":[{"id":"555","user_id":"555","type":1}],"private_channels":[{"id":"dm1","type":1,"recipient_ids":["555"]}]}}`)
+	eng.OnGatewayServerEvent(ready)
+	st.WithRLock(func(s *store.Store) {
+		if s.Friends["555"] != "kate" {
+			t.Fatalf("expected Friends[555]=kate from normalized READY users[], got %v", s.Friends)
+		}
+		if s.DMChannels["dm1"] != "Kate" {
+			t.Fatalf("expected DMChannels[dm1]=Kate from recipient_ids, got %v", s.DMChannels)
+		}
+	})
+
+	// 4. WhosWatching ignores other people's STREAM_DELETE
+	eng.OnGatewayServerEvent([]byte(`{"op":0,"t":"STREAM_UPDATE","s":2,"d":{"stream_key":"guild:g1:c1:111","viewer_ids":["555"]}}`))
+	eng.OnGatewayServerEvent([]byte(`{"op":0,"t":"STREAM_DELETE","s":3,"d":{"stream_key":"guild:g1:c1:999"}}`))
+	if len(st.GetStats()["stream_viewers"].([]string)) != 1 {
+		t.Fatalf("other user's STREAM_DELETE wiped our stream viewers!")
 	}
 }

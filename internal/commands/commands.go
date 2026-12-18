@@ -25,6 +25,7 @@ import (
 	xdraw "golang.org/x/image/draw"
 	"golang.org/x/image/font"
 	"golang.org/x/image/font/basicfont"
+	"golang.org/x/image/font/opentype"
 	"golang.org/x/image/math/fixed"
 
 	"foundphoenix/internal/store"
@@ -396,26 +397,29 @@ func (h *Handler) GenerateQuotePNG(msg *store.CachedMessage) ([]byte, error) {
 		}
 	}
 
-	// Draw wrapped quote text (2x scaled basicfont for readability)
+	// Draw wrapped quote text (crisp Cyrillic+Latin TrueType font from Windows)
 	quoteText := fmt.Sprintf("\"%s\"", strings.TrimSpace(msg.Content))
-	if len(quoteText) > 220 {
-		quoteText = quoteText[:217] + "...\""
+	if len([]rune(quoteText)) > 200 {
+		quoteText = string([]rune(quoteText)[:197]) + "...\""
 	}
-	lines := wrapText(quoteText, 34)
+	lines := wrapText(quoteText, 30)
 	if len(lines) > 5 {
 		lines = lines[:5]
 	}
 
-	textX := 228
+	titleFace := loadSystemFont(22)
+	metaFace := loadSystemFont(13)
+
+	textX := 224
 	startY := 72
 	for i, line := range lines {
-		drawScaledText(canvas, textX, startY+i*28, line, color.RGBA{242, 243, 245, 255}, 2)
+		drawTextWithFace(canvas, textX, startY+i*30, line, color.RGBA{242, 243, 245, 255}, titleFace)
 	}
 
 	// Author & date footer
-	footer := fmt.Sprintf("- %s  |  %s", msg.AuthorName, msg.Timestamp.Format("2006-01-02"))
-	drawScaledText(canvas, textX, H-44, footer, color.RGBA{175, 182, 198, 255}, 1)
-	drawScaledText(canvas, W-125, H-22, "FoundPhoenix", color.RGBA{255, 130, 75, 220}, 1)
+	footer := fmt.Sprintf("— %s  •  %s", msg.AuthorName, msg.Timestamp.Format("2006-01-02"))
+	drawTextWithFace(canvas, textX, H-42, footer, color.RGBA{175, 182, 198, 255}, metaFace)
+	drawTextWithFace(canvas, W-112, H-20, "FoundPhoenix", color.RGBA{255, 130, 75, 220}, metaFace)
 
 	var out bytes.Buffer
 	if err := png.Encode(&out, canvas); err != nil {
@@ -494,12 +498,12 @@ func drawPetHand(img *image.RGBA, ox, oy int) {
 	}
 }
 
-func wrapText(s string, maxChars int) []string {
+func wrapText(s string, maxRunes int) []string {
 	words := strings.Fields(s)
 	var lines []string
 	var cur string
 	for _, w := range words {
-		if len(cur)+len(w)+1 > maxChars && cur != "" {
+		if len([]rune(cur))+len([]rune(w))+1 > maxRunes && cur != "" {
 			lines = append(lines, cur)
 			cur = w
 		} else {
@@ -516,41 +520,39 @@ func wrapText(s string, maxChars int) []string {
 	return lines
 }
 
-func drawScaledText(dst *image.RGBA, x, y int, text string, col color.RGBA, scale int) {
-	if scale <= 1 {
-		d := &font.Drawer{
-			Dst:  dst,
-			Src:  image.NewUniform(col),
-			Face: basicfont.Face7x13,
-			Dot:  fixed.P(x, y),
-		}
-		d.DrawString(text)
-		return
+func loadSystemFont(size float64) font.Face {
+	candidates := []string{
+		`C:\Windows\Fonts\segoeui.ttf`,
+		`C:\Windows\Fonts\arial.ttf`,
+		`C:\Windows\Fonts\tahoma.ttf`,
 	}
-	w := len(text)*7 + 4
-	h := 16
-	tmp := image.NewRGBA(image.Rect(0, 0, w, h))
+	for _, p := range candidates {
+		data, err := os.ReadFile(p)
+		if err != nil {
+			continue
+		}
+		f, err := opentype.Parse(data)
+		if err != nil {
+			continue
+		}
+		face, err := opentype.NewFace(f, &opentype.FaceOptions{
+			Size:    size,
+			DPI:     72,
+			Hinting: font.HintingFull,
+		})
+		if err == nil {
+			return face
+		}
+	}
+	return basicfont.Face7x13
+}
+
+func drawTextWithFace(dst *image.RGBA, x, y int, text string, col color.RGBA, face font.Face) {
 	d := &font.Drawer{
-		Dst:  tmp,
+		Dst:  dst,
 		Src:  image.NewUniform(col),
-		Face: basicfont.Face7x13,
-		Dot:  fixed.P(0, 13),
+		Face: face,
+		Dot:  fixed.P(x, y),
 	}
 	d.DrawString(text)
-	for py := 0; py < h; py++ {
-		for px := 0; px < w; px++ {
-			c := tmp.RGBAAt(px, py)
-			if c.A == 0 {
-				continue
-			}
-			for sy := 0; sy < scale; sy++ {
-				for sx := 0; sx < scale; sx++ {
-					tx, ty := x+px*scale+sx, y-13*scale+py*scale+sy
-					if tx >= 0 && tx < dst.Bounds().Dx() && ty >= 0 && ty < dst.Bounds().Dy() {
-						dst.SetRGBA(tx, ty, c)
-					}
-				}
-			}
-		}
-	}
 }
