@@ -3,11 +3,14 @@ package main
 import (
 	"flag"
 	"fmt"
+	"io"
 	"log"
+	"net/http"
 	"os"
 	"os/signal"
 	"path/filepath"
 	"syscall"
+	"time"
 
 	"foundphoenix/internal/certs"
 	"foundphoenix/internal/commands"
@@ -35,14 +38,36 @@ func main() {
 		exeDir = filepath.Dir(ex)
 	}
 	dataDir := filepath.Join(exeDir, "data")
+	_ = os.MkdirAll(dataDir, 0755)
+	if lf, err := os.OpenFile(filepath.Join(dataDir, "foundphoenix.log"), os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0644); err == nil {
+		log.SetOutput(io.MultiWriter(os.Stdout, lf))
+	}
 	cfgPath := filepath.Join(dataDir, "foundphoenix_config.json")
 
 	cfg, err := config.Load(cfgPath)
 	if err != nil {
-		log.Fatalf("Failed to load config: %v", err)
+		log.Printf("Failed to load config: %v", err)
+		time.Sleep(5 * time.Second)
+		os.Exit(1)
 	}
 	if *phoenixPath != "" {
 		_ = cfg.Update(func(c *config.Config) { c.PhoenixExePath = *phoenixPath })
+	}
+
+	// Single-instance check: if FoundPhoenix is already running, just open the dashboard instead of crashing!
+	if !*installCA && !*uninstallCA {
+		snapCheck := cfg.Snapshot()
+		existingURL := fmt.Sprintf("http://127.0.0.1:%d", snapCheck.DashboardPort)
+		cli := &http.Client{Timeout: 800 * time.Millisecond, Transport: &http.Transport{Proxy: nil}}
+		if resp, err := cli.Get(existingURL + "/api/state"); err == nil {
+			_ = resp.Body.Close()
+			fmt.Printf("FoundPhoenix уже запущен! Открываю дашборд: %s\n", existingURL)
+			if !*noBrowser {
+				winapi.OpenURL(existingURL)
+			}
+			time.Sleep(2 * time.Second)
+			return
+		}
 	}
 
 	ca, err := certs.NewManager(dataDir)
@@ -223,7 +248,9 @@ func main() {
 	proxyAddr := fmt.Sprintf("127.0.0.1:%d", snap.ProxyPort)
 	proxySrv := proxy.NewServer(proxyAddr, ca, engine)
 	if err := proxySrv.Start(); err != nil {
-		log.Fatalf("Proxy failed to start on %s: %v", proxyAddr, err)
+		log.Printf("Proxy failed to start on %s: %v", proxyAddr, err)
+		time.Sleep(6 * time.Second)
+		os.Exit(1)
 	}
 	st.WithLock(func(s *store.Store) { s.ProxyActive = true })
 
