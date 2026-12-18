@@ -108,7 +108,7 @@ func Catalog() []PluginMeta {
 		{ID: "WhosWatching", Name: "WhosWatching", Category: "Voice", Description: "Показывает в реальном времени и шлёт уведомление, кто подключился к просмотру твоего стрима.", HowItWorks: "Gateway + Toast"},
 		{ID: "FollowVoiceUser", Name: "FollowVoiceUser", Category: "Voice", Description: "Автоматически переходит за выбранным другом, когда он меняет голосовой канал.", HowItWorks: "Gateway Injection"},
 		{ID: "WaitForSlot", Name: "WaitForSlot", Category: "Voice", Description: "Ждёт освобождения места в переполненном войс-канале и мгновенно заходит.", HowItWorks: "Gateway Injection"},
-		{ID: "VoiceRejoin", Name: "VoiceRejoin", Category: "Voice", Description: "Автоматически возвращает тебя в последний голосовой канал после перезапуска Phoenix.", HowItWorks: "Gateway Injection"},
+		{ID: "VoiceRejoin", Name: "VoiceRejoin", Category: "Voice", Description: "После перезапуска Phoenix предлагает вернуться в последний голосовой канал (в дашборде, Alt+P или !rejoin) вместо автозахода.", HowItWorks: "Gateway Prompt"},
 		{ID: "VoiceStats", Name: "VoiceStats & CallTimer", Category: "Voice", Description: "Таймер текущего звонка и статистика, сколько часов ты провёл в войсе с каждым другом.", HowItWorks: "Gateway + Local DB"},
 		{ID: "RandomVoice", Name: "RandomVoice", Category: "Voice", Description: "Заход в случайный голосовой канал кнопкой в дашборде или командой !randomvc.", HowItWorks: "Gateway Injection"},
 		{ID: "ChatCommands", Name: "ChatCommands Pack", Category: "Utility", Description: "Чат-команды: !g, !quote, !petpet, !dl (вложения и войсы), !export, !zip, !ris, !icon, !raw.", HowItWorks: "REST Interceptor"},

@@ -252,6 +252,14 @@
       <button class="btn primary" onclick="installCA()">Установить CA</button>
     </div>
 
+    <div id="rejoin-banner" class="banner ok" style="display:none">
+      <div>🔊 <strong>VoiceRejoin:</strong> В прошлой сессии ты был в <strong id="rejoin-label">—</strong>. Вернуться в этот голосовой канал?</div>
+      <div style="display:flex;gap:8px;flex-shrink:0">
+        <button class="btn primary" onclick="acceptVoiceRejoin()">Подключиться</button>
+        <button class="btn" onclick="dismissVoiceRejoin()">Не надо</button>
+      </div>
+    </div>
+
     <div class="stats-row">
       <div class="stat-card"><div class="lbl">Аккаунт</div><div class="val" id="st-user" style="font-size:17px">—</div></div>
       <div class="stat-card"><div class="lbl">Телеметрия заблок.</div><div class="val" id="st-tel">0</div></div>
@@ -520,6 +528,9 @@
       document.getElementById('dot-ca').className = 'dot ' + (STATE.ca_installed ? 'ok' : '');
       document.getElementById('txt-ca').textContent = STATE.ca_installed ? 'Root CA: установлен' : 'Root CA: не установлен';
       document.getElementById('ca-banner').style.display = STATE.ca_installed ? 'none' : 'flex';
+      const showRejoin = !!(st.pending_voice_rejoin && st.last_voice_chan);
+      document.getElementById('rejoin-banner').style.display = showRejoin ? 'flex' : 'none';
+      if (showRejoin) document.getElementById('rejoin-label').textContent = st.last_voice_label || st.last_voice_chan;
 
       // Top cards
       document.getElementById('st-user').textContent = st.self_username || 'Не подключён';
@@ -981,6 +992,18 @@
       const r = await fetch('/api/actions/random-vc', { method: 'POST', headers: {'Content-Type':'application/json'}, body: '{}' });
       const j = await r.json();
       toast(j.ok ? `Подключен к: ${j.channel}` : 'Ошибка: ' + j.error);
+    }
+
+    async function acceptVoiceRejoin() {
+      const r = await fetch('/api/actions/voice-rejoin', { method: 'POST' });
+      const j = await r.json();
+      toast(j.ok ? `Переподключен к: ${j.channel}` : 'Ошибка: ' + j.error);
+      loadState();
+    }
+
+    async function dismissVoiceRejoin() {
+      await fetch('/api/actions/voice-rejoin-dismiss', { method: 'POST' });
+      loadState();
     }
 
     async function clearLogs() {

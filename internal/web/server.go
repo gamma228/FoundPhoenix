@@ -67,6 +67,8 @@ func (s *Server) Start() error {
 	mux.HandleFunc("/api/actions/reset-overlay", s.handleResetOverlay)
 	mux.HandleFunc("/api/logger/dismiss", s.handleLoggerDismiss)
 	mux.HandleFunc("/api/logger/clear-channel", s.handleLoggerClearChannel)
+	mux.HandleFunc("/api/actions/voice-rejoin", s.handleVoiceRejoin)
+	mux.HandleFunc("/api/actions/voice-rejoin-dismiss", s.handleVoiceRejoinDismiss)
 
 	log.Printf("[Dashboard] http://%s", s.addr)
 	go func() {
@@ -319,6 +321,20 @@ func (s *Server) handleLoggerClearChannel(w http.ResponseWriter, r *http.Request
 	}
 	n := s.engine.ClearChannelDeleted(req.ChannelID, req.RemoveLogs)
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "dismissed": n})
+}
+
+func (s *Server) handleVoiceRejoin(w http.ResponseWriter, r *http.Request) {
+	label, err := s.engine.AcceptVoiceRejoin()
+	if err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "channel": label})
+}
+
+func (s *Server) handleVoiceRejoinDismiss(w http.ResponseWriter, r *http.Request) {
+	s.engine.DismissVoiceRejoin()
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 }
 
 func (s *Server) handleResetOverlay(w http.ResponseWriter, r *http.Request) {

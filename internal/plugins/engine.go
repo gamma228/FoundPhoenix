@@ -197,6 +197,36 @@ func (e *Engine) sendLiveDeletesToPhoenix(removed []store.PersistedDeletedMsg) {
 	}
 }
 
+// AcceptVoiceRejoin connects to the saved last voice channel on user confirmation.
+func (e *Engine) AcceptVoiceRejoin() (string, error) {
+	var lg, lc, label string
+	e.store.WithLock(func(st *store.Store) {
+		lg = st.LastVoiceGuildID
+		lc = st.LastVoiceChannelID
+		label = st.LastVoiceLabel
+		st.PendingVoiceRejoin = false
+	})
+	if lc == "" {
+		return "", fmt.Errorf("нет сохранённого голосового канала")
+	}
+	if err := e.SendVoiceState(lg, lc, false, e.cfg.IsEnabled("FakeDeafen")); err != nil {
+		return "", err
+	}
+	e.store.Broadcast("status", e.store.GetStats())
+	if label == "" {
+		label = lc
+	}
+	return label, nil
+}
+
+// DismissVoiceRejoin hides the reconnect offer without joining.
+func (e *Engine) DismissVoiceRejoin() {
+	e.store.WithLock(func(st *store.Store) {
+		st.PendingVoiceRejoin = false
+	})
+	e.store.Broadcast("status", e.store.GetStats())
+}
+
 func (e *Engine) JoinRandomVoice(guildID string) (string, error) {
 	type candidate struct {
 		GuildID   string
@@ -605,9 +635,12 @@ func (e *Engine) OnGatewayClientEvent(payload []byte) ([]byte, bool) {
 		chID, _ := d["channel_id"].(string)
 		gID, _ := d["guild_id"].(string)
 		if chID != "" {
+			label := e.store.ResolveChannelName(gID, chID)
 			e.store.WithLock(func(st *store.Store) {
 				st.LastVoiceGuildID = gID
 				st.LastVoiceChannelID = chID
+				st.LastVoiceLabel = label
+				st.PendingVoiceRejoin = false
 			})
 			e.store.MarkDirty()
 		}
@@ -723,12 +756,12 @@ func (e *Engine) handleReady(d map[string]any) {
 			lc = st.LastVoiceChannelID
 		})
 		if lc != "" {
-			go func() {
-				time.Sleep(3 * time.Second)
-				if err := e.SendVoiceState(lg, lc, false, e.cfg.IsEnabled("FakeDeafen")); err == nil {
-					e.toast("VoiceRejoin", "Переподключено в последний голосовой канал")
-				}
-			}()
+			label := e.store.ResolveChannelName(lg, lc)
+			e.store.WithLock(func(st *store.Store) {
+				st.LastVoiceLabel = label
+				st.PendingVoiceRejoin = true
+			})
+			e.toast("VoiceRejoin — переподключиться?", fmt.Sprintf("Последний войс: %s. Подтверди в дашборде, Alt+P или !rejoin", label))
 		}
 	}
 
@@ -1792,6 +1825,14 @@ func (e *Engine) handleChatCommand(channelID, nonce, trimmed string, payload map
 			return "", e.localEmbedResponse(channelID, nonce, "RandomVoice", err.Error(), 0xF23F43, "")
 		}
 		return "", e.localEmbedResponse(channelID, nonce, "RandomVoice", "Подключён к **"+name+"**", 0x23A55A, "")
+
+	case "rejoin":
+		e.store.IncCommandsRun()
+		label, err := e.AcceptVoiceRejoin()
+		if err != nil {
+			return "", e.localEmbedResponse(channelID, nonce, "VoiceRejoin", err.Error(), 0xF23F43, "")
+		}
+		return "", e.localEmbedResponse(channelID, nonce, "🔊 VoiceRejoin", "Переподключён к **"+label+"**", 0x23A55A, "")
 
 	case "readall":
 		e.store.IncCommandsRun()

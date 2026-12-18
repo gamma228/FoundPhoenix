@@ -194,6 +194,18 @@ func main() {
 			OnTrigger: func() { _, _ = cmds.ReadAllNotifications() },
 		},
 		{
+			ID: "VoiceRejoin", Title: "Вернуться в последний войс", Subtitle: "Переподключиться к прошлому голосовому каналу",
+			HotkeyHint: "!rejoin", IsToggle: false,
+			OnTrigger: func() {
+				label, err := engine.AcceptVoiceRejoin()
+				if err != nil {
+					notify("VoiceRejoin", err.Error())
+				} else {
+					notify("VoiceRejoin", "Переподключён к "+label)
+				}
+			},
+		},
+		{
 			ID: "RandomVC", Title: "RandomVoice", Subtitle: "Зайти в случайный голосовой канал",
 			HotkeyHint: "!randomvc", IsToggle: false,
 			OnTrigger: func() {

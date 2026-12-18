@@ -229,6 +229,8 @@ type Store struct {
 	VoiceStats         map[string]*VoiceStatRecord
 	LastVoiceGuildID   string
 	LastVoiceChannelID string
+	LastVoiceLabel     string
+	PendingVoiceRejoin bool
 
 	// SSE subscribers
 	subMu sync.Mutex
@@ -881,10 +883,14 @@ func (s *Store) GetStats() map[string]any {
 		"persisted_deleted": len(s.PersistedDeleted),
 		"remembered_users":  len(s.RememberedUsers),
 		"guilds_count":      len(s.Guilds),
-		"active_voice_chan": s.ActiveVoiceChan,
-		"call_seconds":      callSec,
-		"stream_viewers":    s.StreamViewers,
-		"unread_count":      len(s.UnreadChans),
+		"active_voice_chan":    s.ActiveVoiceChan,
+		"call_seconds":         callSec,
+		"stream_viewers":       s.StreamViewers,
+		"unread_count":         len(s.UnreadChans),
+		"pending_voice_rejoin": s.PendingVoiceRejoin,
+		"last_voice_label":     s.LastVoiceLabel,
+		"last_voice_chan":      s.LastVoiceChannelID,
+		"last_voice_guild":     s.LastVoiceGuildID,
 	}
 }
 
@@ -965,9 +971,13 @@ func (s *Store) getStatsLocked() map[string]any {
 		"persisted_deleted": len(s.PersistedDeleted),
 		"remembered_users":  len(s.RememberedUsers),
 		"guilds_count":      len(s.Guilds),
-		"active_voice_chan": s.ActiveVoiceChan,
-		"call_seconds":      callSec,
-		"stream_viewers":    s.StreamViewers,
-		"unread_count":      len(s.UnreadChans),
+		"active_voice_chan":    s.ActiveVoiceChan,
+		"call_seconds":         callSec,
+		"stream_viewers":       s.StreamViewers,
+		"unread_count":         len(s.UnreadChans),
+		"pending_voice_rejoin": s.PendingVoiceRejoin,
+		"last_voice_label":     s.LastVoiceLabel,
+		"last_voice_chan":      s.LastVoiceChannelID,
+		"last_voice_guild":     s.LastVoiceGuildID,
 	}
 }
