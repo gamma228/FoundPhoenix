@@ -103,7 +103,7 @@ func Catalog() []PluginMeta {
 		{ID: "ReadAllNotifications", Name: "ReadAllNotifications", Category: "Utility", Description: "Отмечает все непрочитанные каналы на всех серверах прочитанными одной кнопкой/хоткеем.", HowItWorks: "REST + Hotkey", Hotkey: "Ctrl+Shift+R"},
 		{ID: "ShowHiddenChannels", Name: "ShowHiddenChannels", Category: "Discovery", Description: "Отображает в дашборде скрытые каналы серверов (имя, тема, тип, лимиты) из данных гильдии.", HowItWorks: "Gateway + Dashboard"},
 		{ID: "ServerInfo", Name: "ServerInfo", Category: "Discovery", Description: "Полная сводка по серверам: участники, бусты, каналы, роли, фичи.", HowItWorks: "Gateway + Dashboard"},
-		{ID: "PlatformIndicators", Name: "PlatformIndicators", Category: "Discovery", Description: "Отслеживает платформу (Desktop / Mobile / Web) всех пользователей в сети.", HowItWorks: "Gateway + Dashboard"},
+		{ID: "PlatformIndicators", Name: "PlatformIndicators", Category: "Discovery", Description: "Показывает значки устройства (🖥️ ПК / 📱 Телефон / 🌐 Веб / 🎮 Консоль) прямо рядом с именами юзеров в чате, ЛС и списке участников Phoenix.", HowItWorks: "Gateway + REST UI Badges"},
 		{ID: "UserVoiceShow", Name: "UserVoiceShow", Category: "Voice", Description: "Показывает в реальном времени, кто из пользователей сейчас сидит в каком войс-канале.", HowItWorks: "Gateway + Dashboard"},
 		{ID: "WhosWatching", Name: "WhosWatching", Category: "Voice", Description: "Показывает в реальном времени и шлёт уведомление, кто подключился к просмотру твоего стрима.", HowItWorks: "Gateway + Toast"},
 		{ID: "FollowVoiceUser", Name: "FollowVoiceUser", Category: "Voice", Description: "Автоматически переходит за выбранным другом, когда он меняет голосовой канал.", HowItWorks: "Gateway Injection"},

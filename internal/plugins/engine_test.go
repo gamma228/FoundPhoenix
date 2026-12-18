@@ -209,6 +209,24 @@ func TestPersistentDeletedSurvivesRestartAndDismiss(t *testing.T) {
 	}
 }
 
+func TestPlatformIndicatorsBadges(t *testing.T) {
+	eng, _, _ := setupTestEngine(t)
+
+	// 1. Member list update with embedded presence (desktop + mobile)
+	mlu := []byte(`{"op":0,"t":"GUILD_MEMBER_LIST_UPDATE","s":5,"d":{"ops":[{"op":"SYNC","items":[{"member":{"nick":"Alex","user":{"id":"333","username":"alex","global_name":"Alex"},"presence":{"status":"online","client_status":{"desktop":"online","mobile":"online"}}}}]}]}}`)
+	outMLU, drop, _ := eng.OnGatewayServerEvent(mlu)
+	if drop || !strings.Contains(string(outMLU), "Alex 🖥️📱") {
+		t.Fatalf("expected member list nick decorated with 🖥️📱, got %s", string(outMLU))
+	}
+
+	// 2. Subsequent MESSAGE_CREATE from that user should also carry 🖥️📱 without duplicating
+	msg := []byte(`{"op":0,"t":"MESSAGE_CREATE","s":6,"d":{"id":"100","channel_id":"200","content":"hi","author":{"id":"333","username":"alex","global_name":"Alex"}}}`)
+	outMsg, drop2, _ := eng.OnGatewayServerEvent(msg)
+	if drop2 || !strings.Contains(string(outMsg), "Alex 🖥️📱") {
+		t.Fatalf("expected MESSAGE_CREATE author global_name decorated with 🖥️📱, got %s", string(outMsg))
+	}
+}
+
 func TestFakeDeafenAndActivityToggle(t *testing.T) {
 	eng, cfg, _ := setupTestEngine(t)
 	_ = cfg.SetPlugin("FakeDeafen", true)
