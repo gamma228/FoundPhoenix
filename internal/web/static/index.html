@@ -1,0 +1,753 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>FoundPhoenix — Control Center</title>
+  <style>
+    :root {
+      --bg: #0f1117;
+      --bg-elev: #171a23;
+      --bg-card: #1d212d;
+      --bg-card-hover: #242938;
+      --border: #2a3040;
+      --text: #eef1f7;
+      --muted: #939db5;
+      --accent: #ff6b35;
+      --accent-2: #5865f2;
+      --green: #23a55a;
+      --red: #f23f43;
+      --yellow: #f0b232;
+      --radius: 12px;
+    }
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body {
+      font-family: 'Segoe UI', system-ui, -apple-system, sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      display: flex;
+      min-height: 100vh;
+      overflow-x: hidden;
+    }
+    /* Sidebar */
+    aside {
+      width: 248px;
+      background: var(--bg-elev);
+      border-right: 1px solid var(--border);
+      display: flex;
+      flex-direction: column;
+      padding: 18px 12px;
+      position: fixed;
+      inset: 0 auto 0 0;
+      z-index: 10;
+    }
+    .brand {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      padding: 6px 10px 18px;
+      border-bottom: 1px solid var(--border);
+      margin-bottom: 14px;
+    }
+    .brand-logo {
+      width: 34px; height: 34px;
+      border-radius: 10px;
+      background: linear-gradient(135deg, var(--accent), var(--accent-2));
+      display: grid; place-items: center;
+      font-weight: 800; font-size: 16px; color: #fff;
+      box-shadow: 0 4px 16px rgba(255,107,53,0.35);
+    }
+    .brand h1 { font-size: 16px; font-weight: 700; letter-spacing: 0.2px; }
+    .brand small { display: block; font-size: 11px; color: var(--muted); }
+    .nav-btn {
+      display: flex; align-items: center; justify-content: space-between;
+      width: 100%; border: none; background: transparent;
+      color: var(--muted); padding: 10px 12px; border-radius: 9px;
+      cursor: pointer; font-size: 13.5px; font-weight: 500;
+      margin-bottom: 4px; transition: all .15s;
+      text-align: left;
+    }
+    .nav-btn:hover { background: var(--bg-card); color: var(--text); }
+    .nav-btn.active { background: linear-gradient(90deg, rgba(255,107,53,0.18), rgba(88,101,242,0.14)); color: #fff; border: 1px solid rgba(255,107,53,0.35); }
+    .badge {
+      font-size: 11px; padding: 2px 7px; border-radius: 999px;
+      background: var(--bg-card); color: var(--muted); font-weight: 600;
+    }
+    .badge.hot { background: rgba(255,107,53,0.2); color: #ff9a73; }
+    .sidebar-footer {
+      margin-top: auto;
+      padding-top: 12px;
+      border-top: 1px solid var(--border);
+      display: flex; flex-direction: column; gap: 8px;
+    }
+    .status-pill {
+      display: flex; align-items: center; gap: 8px;
+      font-size: 12px; color: var(--muted);
+      padding: 8px 10px; border-radius: 8px; background: var(--bg-card);
+    }
+    .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--red); flex-shrink: 0; }
+    .dot.ok { background: var(--green); box-shadow: 0 0 8px var(--green); }
+    .btn {
+      border: 1px solid var(--border);
+      background: var(--bg-card); color: var(--text);
+      padding: 8px 12px; border-radius: 8px;
+      cursor: pointer; font-size: 12.5px; font-weight: 600;
+      transition: all .15s;
+    }
+    .btn:hover { background: var(--bg-card-hover); border-color: #3f485e; }
+    .btn.primary {
+      background: linear-gradient(135deg, var(--accent), #e85525);
+      border-color: transparent; color: #fff;
+    }
+    .btn.primary:hover { filter: brightness(1.08); }
+    .btn.blurple { background: var(--accent-2); border-color: transparent; color: #fff; }
+    .btn.danger { background: rgba(242,63,67,0.15); border-color: rgba(242,63,67,0.4); color: #ff8a8d; }
+    /* Main */
+    main {
+      margin-left: 248px;
+      flex: 1;
+      padding: 24px 28px 60px;
+      max-width: 1440px;
+    }
+    .topbar {
+      display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between;
+      gap: 12px; margin-bottom: 20px;
+    }
+    .stats-row {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+      gap: 12px; margin-bottom: 22px;
+    }
+    .stat-card {
+      background: var(--bg-card); border: 1px solid var(--border);
+      border-radius: var(--radius); padding: 14px 16px;
+    }
+    .stat-card .lbl { font-size: 11.5px; color: var(--muted); text-transform: uppercase; letter-spacing: 0.4px; }
+    .stat-card .val { font-size: 22px; font-weight: 700; margin-top: 4px; }
+    .banner {
+      background: rgba(240,178,50,0.12); border: 1px solid rgba(240,178,50,0.4);
+      border-radius: var(--radius); padding: 12px 16px; margin-bottom: 18px;
+      display: flex; align-items: center; justify-content: space-between; gap: 12px;
+      font-size: 13px;
+    }
+    .banner.ok { background: rgba(35,165,90,0.1); border-color: rgba(35,165,90,0.35); }
+    /* Controls */
+    .filter-bar { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 16px; align-items: center; }
+    input[type="text"], input[type="number"], select, textarea {
+      background: var(--bg-elev); border: 1px solid var(--border);
+      color: var(--text); padding: 9px 12px; border-radius: 8px;
+      font-size: 13px; outline: none; font-family: inherit;
+    }
+    input:focus, select:focus, textarea:focus { border-color: var(--accent-2); }
+    .chip {
+      padding: 6px 12px; border-radius: 999px; font-size: 12px; font-weight: 600;
+      border: 1px solid var(--border); background: var(--bg-elev); color: var(--muted);
+      cursor: pointer;
+    }
+    .chip.active { background: var(--accent-2); color: #fff; border-color: transparent; }
+    /* Plugin Grid */
+    .grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fill, minmax(310px, 1fr));
+      gap: 12px;
+    }
+    .plugin-card {
+      background: var(--bg-card); border: 1px solid var(--border);
+      border-radius: var(--radius); padding: 15px 16px;
+      display: flex; flex-direction: column; gap: 8px;
+      transition: border-color .15s, transform .15s;
+    }
+    .plugin-card:hover { border-color: #3d465d; }
+    .plugin-card.enabled { border-color: rgba(88,101,242,0.55); }
+    .plugin-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+    .plugin-title { font-size: 14.5px; font-weight: 700; }
+    .plugin-desc { font-size: 12.5px; color: var(--muted); line-height: 1.45; }
+    .plugin-meta { display: flex; gap: 6px; flex-wrap: wrap; margin-top: auto; padding-top: 4px; }
+    .tag {
+      font-size: 10.5px; padding: 2px 7px; border-radius: 6px;
+      background: rgba(255,255,255,0.06); color: var(--muted); font-weight: 600;
+    }
+    .tag.hk { background: rgba(255,107,53,0.18); color: #ffab8b; }
+    /* Toggle Switch */
+    .switch { position: relative; width: 42px; height: 24px; flex-shrink: 0; }
+    .switch input { opacity: 0; width: 0; height: 0; }
+    .slider {
+      position: absolute; inset: 0; border-radius: 24px;
+      background: #353b4d; cursor: pointer; transition: .2s;
+    }
+    .slider:before {
+      content: ""; position: absolute; width: 18px; height: 18px; left: 3px; top: 3px;
+      border-radius: 50%; background: #fff; transition: .2s;
+    }
+    .switch input:checked + .slider { background: var(--accent-2); }
+    .switch input:checked + .slider:before { transform: translateX(18px); }
+    /* Sections */
+    .tab-panel { display: none; }
+    .tab-panel.active { display: block; }
+    .panel-box {
+      background: var(--bg-card); border: 1px solid var(--border);
+      border-radius: var(--radius); padding: 16px 18px; margin-bottom: 16px;
+    }
+    .panel-box h3 { font-size: 15px; margin-bottom: 12px; display: flex; align-items: center; justify-content: space-between; }
+    .list { display: flex; flex-direction: column; gap: 8px; }
+    .log-item {
+      background: var(--bg-elev); border: 1px solid var(--border);
+      border-left: 3px solid var(--red); border-radius: 8px;
+      padding: 10px 12px; font-size: 13px;
+    }
+    .log-item.edit { border-left-color: var(--yellow); }
+    .log-item.ghost_ping { border-left-color: #d946ef; }
+    .log-meta { font-size: 11.5px; color: var(--muted); margin-bottom: 4px; display: flex; justify-content: space-between; gap: 8px; }
+    .diff-old { color: #ff8e8e; text-decoration: line-through; opacity: .85; }
+    .diff-new { color: #8ff0b3; }
+    table { width: 100%; border-collapse: collapse; font-size: 13px; }
+    th, td { text-align: left; padding: 9px 10px; border-bottom: 1px solid var(--border); }
+    th { font-size: 11.5px; color: var(--muted); text-transform: uppercase; }
+    .form-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 12px; }
+    .field { display: flex; flex-direction: column; gap: 5px; }
+    .field label { font-size: 12px; color: var(--muted); font-weight: 600; }
+    pre {
+      background: #0b0d12; border: 1px solid var(--border); border-radius: 8px;
+      padding: 10px; overflow-x: auto; font-size: 12px; color: #b7c5e3; max-height: 220px;
+    }
+    .toast-bar {
+      position: fixed; bottom: 20px; right: 20px;
+      background: var(--bg-card); border: 1px solid var(--accent);
+      padding: 10px 16px; border-radius: 10px; font-size: 13px;
+      box-shadow: 0 8px 28px rgba(0,0,0,0.45);
+      opacity: 0; transform: translateY(10px); transition: all .2s; pointer-events: none; z-index: 99;
+    }
+    .toast-bar.show { opacity: 1; transform: translateY(0); }
+    .hidden-ch { color: #ffab8b; font-weight: 600; }
+  </style>
+</head>
+<body>
+  <aside>
+    <div class="brand">
+      <div class="brand-logo">FP</div>
+      <div>
+        <h1>FoundPhoenix</h1>
+        <small>Native Rust Discord Suite</small>
+      </div>
+    </div>
+
+    <button class="nav-btn active" onclick="switchTab('plugins', this)">Плагины <span class="badge" id="cnt-plugins">0</span></button>
+    <button class="nav-btn" onclick="switchTab('logger', this)">Message Logger <span class="badge hot" id="cnt-logs">0</span></button>
+    <button class="nav-btn" onclick="switchTab('social', this)">Social &amp; Radar <span class="badge" id="cnt-users">0</span></button>
+    <button class="nav-btn" onclick="switchTab('servers', this)">Серверы &amp; Скрытые <span class="badge" id="cnt-guilds">0</span></button>
+    <button class="nav-btn" onclick="switchTab('voice', this)">Voice, RPC &amp; Настройки</button>
+    <button class="nav-btn" onclick="switchTab('commands', this)">Команды &amp; ViewRaw</button>
+
+    <div class="sidebar-footer">
+      <div class="status-pill"><span class="dot" id="dot-gw"></span><span id="txt-gw">Gateway: ожидание</span></div>
+      <div class="status-pill"><span class="dot" id="dot-ca"></span><span id="txt-ca">Root CA: проверка...</span></div>
+      <button class="btn primary" onclick="launchPhoenix(true)">Перезапустить Phoenix</button>
+      <button class="btn blurple" onclick="readAll()">Прочитать всё (ReadAll)</button>
+    </div>
+  </aside>
+
+  <main>
+    <div id="ca-banner" class="banner" style="display:none">
+      <div><strong>Нужна разовая установка локального Root CA</strong> — чтобы Phoenix доверял локальному прокси FoundPhoenix (только для <code>discord.com</code> и <code>gateway.discord.gg</code>).</div>
+      <button class="btn primary" onclick="installCA()">Установить CA</button>
+    </div>
+
+    <div class="stats-row">
+      <div class="stat-card"><div class="lbl">Аккаунт</div><div class="val" id="st-user" style="font-size:17px">—</div></div>
+      <div class="stat-card"><div class="lbl">Телеметрия заблок.</div><div class="val" id="st-tel">0</div></div>
+      <div class="stat-card"><div class="lbl">Очищено ссылок</div><div class="val" id="st-urls">0</div></div>
+      <div class="stat-card"><div class="lbl">Таймер звонка</div><div class="val" id="st-call">00:00</div></div>
+      <div class="stat-card"><div class="lbl">Смотрят стрим</div><div class="val" id="st-viewers" style="font-size:15px">—</div></div>
+    </div>
+
+    <!-- TAB: PLUGINS -->
+    <section id="tab-plugins" class="tab-panel active">
+      <div class="filter-bar">
+        <input type="text" id="plugin-search" placeholder="Поиск плагинов..." oninput="renderPlugins()" style="min-width:240px" />
+        <button class="chip active" onclick="setCat('All', this)">Все</button>
+        <button class="chip" onclick="setCat('Privacy', this)">Privacy</button>
+        <button class="chip" onclick="setCat('Messages', this)">Messages</button>
+        <button class="chip" onclick="setCat('Voice', this)">Voice</button>
+        <button class="chip" onclick="setCat('Social', this)">Social</button>
+        <button class="chip" onclick="setCat('Discovery', this)">Discovery</button>
+        <button class="chip" onclick="setCat('Utility', this)">Utility</button>
+        <button class="chip" onclick="setCat('Presence', this)">Presence</button>
+      </div>
+      <div class="grid" id="plugins-grid"></div>
+    </section>
+
+    <!-- TAB: LOGGER -->
+    <section id="tab-logger" class="tab-panel">
+      <div class="panel-box">
+        <h3>
+          <span>MessageLoggerEnhanced (удаления, правки, ghost-пинги)</span>
+          <div style="display:flex;gap:8px">
+            <input type="text" id="log-search" placeholder="Фильтр по тексту/автору..." oninput="renderLogs()" />
+            <button class="btn danger" onclick="clearLogs()">Очистить</button>
+          </div>
+        </h3>
+        <div class="list" id="logs-list"></div>
+      </div>
+    </section>
+
+    <!-- TAB: SOCIAL -->
+    <section id="tab-social" class="tab-panel">
+      <div class="panel-box">
+        <h3>RelationshipNotifier (удаления из друзей / серверов / групп)</h3>
+        <div class="list" id="rel-list"></div>
+      </div>
+      <div class="panel-box">
+        <h3>UserVoiceShow — кто сейчас в голосовых каналах</h3>
+        <table><thead><tr><th>Пользователь</th><th>Сервер</th><th>Канал</th><th>Статус</th></tr></thead><tbody id="vc-live-body"></tbody></table>
+      </div>
+      <div class="panel-box">
+        <h3>PlatformIndicators — онлайн-платформы (Desktop / Mobile / Web)</h3>
+        <table><thead><tr><th>Пользователь</th><th>Статус</th><th>Платформы</th><th>Активность</th></tr></thead><tbody id="pres-body"></tbody></table>
+      </div>
+      <div class="panel-box">
+        <h3>Streaks — серии ежедневного общения в ЛС</h3>
+        <table><thead><tr><th>Собеседник</th><th>Текущая серия</th><th>Рекорд</th><th>Последний день</th></tr></thead><tbody id="streaks-body"></tbody></table>
+      </div>
+      <div class="panel-box">
+        <h3>
+          <span>IRememberYou — сохранённые пользователи</span>
+          <input type="text" id="user-search" placeholder="Поиск по нику или ID..." oninput="renderRemembered()" />
+        </h3>
+        <table><thead><tr><th>Ник</th><th>ID</th><th>Серверы</th><th>Последний раз</th></tr></thead><tbody id="rem-body"></tbody></table>
+      </div>
+    </section>
+
+    <!-- TAB: SERVERS -->
+    <section id="tab-servers" class="tab-panel">
+      <div class="panel-box">
+        <h3>ServerInfo &amp; ShowHiddenChannels</h3>
+        <div id="guilds-list" class="list"></div>
+      </div>
+    </section>
+
+    <!-- TAB: VOICE & SETTINGS -->
+    <section id="tab-voice" class="tab-panel">
+      <div class="panel-box">
+        <h3>VoiceStats — время в войсе с друзьями</h3>
+        <table><thead><tr><th>Пользователь</th><th>Всего времени</th><th>Сессий</th></tr></thead><tbody id="vstats-body"></tbody></table>
+      </div>
+
+      <div class="panel-box">
+        <h3>
+          <span>Быстрые действия Voice</span>
+          <button class="btn blurple" onclick="randomVC()">RandomVoice (случайный канал)</button>
+        </h3>
+        <div class="form-grid">
+          <div class="field"><label>FollowVoiceUser — User ID цели</label><input type="text" id="cfg-follow" placeholder="ID друга (или !follow @user)" /></div>
+          <div class="field"><label>WaitForSlot — Channel ID переполненного войса</label><input type="text" id="cfg-wait-ch" placeholder="Channel ID (или !wait #канал)" /></div>
+          <div class="field"><label>WaitForSlot — Guild ID (опционально)</label><input type="text" id="cfg-wait-g" placeholder="Guild ID" /></div>
+        </div>
+      </div>
+
+      <div class="panel-box">
+        <h3>Основные настройки FoundPhoenix</h3>
+        <div class="form-grid">
+          <div class="field"><label>Путь к DiscordDevelopment.exe (Phoenix)</label><input type="text" id="cfg-exe" /></div>
+          <div class="field"><label>Префикс чат-команд</label><input type="text" id="cfg-prefix" /></div>
+          <div class="field"><label>Префикс удалённых сообщений в чате</label><input type="text" id="cfg-del-prefix" /></div>
+          <div class="field"><label>Язык перевода по умолчанию (Translate+)</label><input type="text" id="cfg-lang" placeholder="ru, en, uk..." /></div>
+          <div class="field"><label>BypassStatus: User IDs (через запятую)</label><input type="text" id="cfg-bypass-u" placeholder="123456, 789012" /></div>
+          <div class="field"><label>BypassStatus: Channel IDs (через запятую)</label><input type="text" id="cfg-bypass-c" placeholder="123456, 789012" /></div>
+        </div>
+        <div style="display:flex;gap:18px;margin-top:14px;flex-wrap:wrap;font-size:13px">
+          <label><input type="checkbox" id="cfg-keep-del" /> Оставлять удалённые сообщения в чате Phoenix</label>
+          <label><input type="checkbox" id="cfg-fd-mute" /> FakeDeafen также включает self_mute</label>
+          <label><input type="checkbox" id="cfg-toasts" /> Показывать Windows-уведомления (Toasts)</label>
+        </div>
+      </div>
+
+      <div class="panel-box">
+        <h3>CustomRPC &amp; MusicRichPresence</h3>
+        <div class="form-grid">
+          <div class="field"><label><input type="checkbox" id="rpc-en" /> Включить CustomRPC</label><input type="text" id="rpc-appid" placeholder="Discord Application ID" /></div>
+          <div class="field"><label>Details (верхняя строка)</label><input type="text" id="rpc-details" /></div>
+          <div class="field"><label>State (нижняя строка)</label><input type="text" id="rpc-state" /></div>
+          <div class="field"><label>Large Image Key / URL</label><input type="text" id="rpc-img" /></div>
+          <div class="field"><label>Кнопка 1 — текст / URL</label><div style="display:flex;gap:6px"><input type="text" id="rpc-b1l" placeholder="Label" style="width:45%" /><input type="text" id="rpc-b1u" placeholder="https://..." style="width:55%" /></div></div>
+          <div class="field"><label><input type="checkbox" id="mrpc-en" /> Включить MusicRPC (Last.fm / ListenBrainz)</label>
+            <div style="display:flex;gap:6px">
+              <select id="mrpc-prov"><option value="lastfm">Last.fm</option><option value="listenbrainz">ListenBrainz</option></select>
+              <input type="text" id="mrpc-user" placeholder="Username" style="flex:1" />
+            </div>
+          </div>
+          <div class="field"><label>Last.fm API Key (для Last.fm)</label><input type="text" id="mrpc-key" placeholder="API Key" /></div>
+        </div>
+        <div style="margin-top:14px;display:flex;gap:10px;flex-wrap:wrap">
+          <button class="btn primary" onclick="saveSettings()">Сохранить настройки</button>
+          <button class="btn" onclick="resetOverlay()">Сбросить позиции оверлей-кнопок</button>
+          <button class="btn danger" onclick="uninstallCA()">Удалить Root CA из Windows</button>
+        </div>
+      </div>
+    </section>
+
+    <!-- TAB: COMMANDS & RAW -->
+    <section id="tab-commands" class="tab-panel">
+      <div class="panel-box">
+        <h3>Чат-команды (перехватываются на лету в любом чате Phoenix)</h3>
+        <table>
+          <thead><tr><th>Команда</th><th>Плагин</th><th>Действие</th></tr></thead>
+          <tbody>
+            <tr><td><code>s/старое/новое/g</code></td><td>SedEnhanced</td><td>Редактирует твоё последнее сообщение в канале</td></tr>
+            <tr><td><code>@in(15m)</code>, <code>@at(21:30)</code>, <code>@now</code></td><td>SendTimestamps</td><td>Превращает шорткат в нативный Discord-таймстемп</td></tr>
+            <tr><td><code>!s текст</code></td><td>SilentMessageToggle</td><td>Отправляет одно тихое сообщение без пуша</td></tr>
+            <tr><td><code>!g запрос</code></td><td>GoogleThat</td><td>Отправляет ссылку на поиск Google</td></tr>
+            <tr><td><code>!tr en привет</code> / реплай <code>!tr</code></td><td>Translate+</td><td>Переводит исходящее или чужое сообщение (в уведомлении/Raw)</td></tr>
+            <tr><td>Реплай <code>!quote</code></td><td>Quoter</td><td>Генерирует красивую PNG-цитату и отправляет в чат</td></tr>
+            <tr><td>Реплай <code>!petpet</code> или <code>!petpet @user</code></td><td>PetPet</td><td>Генерирует анимированный headpet GIF и отправляет в чат</td></tr>
+            <tr><td>Реплай <code>!dl</code></td><td>DownloadAll + VoiceDownload</td><td>Скачивает все вложения и голосовые (.ogg) в папку <code>data/downloads</code></td></tr>
+            <tr><td>Реплай <code>!export</code></td><td>ExportMessages</td><td>Сохраняет сообщение в Markdown в папку <code>data/exports</code></td></tr>
+            <tr><td>Реплай <code>!zip</code></td><td>ZipPreview</td><td>Показывает список файлов внутри .zip вложения</td></tr>
+            <tr><td>Реплай <code>!ris</code></td><td>ReverseImageSearch</td><td>Генерирует ссылки Google Lens / Yandex / SauceNAO</td></tr>
+            <tr><td>Реплай <code>!icon</code> / <code>!raw</code></td><td>ViewIcons / ViewRaw</td><td>Достаёт аватар в 1024px или сырой JSON сообщения</td></tr>
+            <tr><td><code>!deafen</code>, <code>!activity</code>, <code>!silent</code></td><td>Quick Toggles</td><td>Переключает режимы прямо из чата</td></tr>
+            <tr><td><code>!follow @user</code>, <code>!wait #ch</code>, <code>!randomvc</code></td><td>Voice Automation</td><td>Управление автоследованием, ожиданием слота и случайным войсом</td></tr>
+          </tbody>
+        </table>
+      </div>
+
+      <div class="panel-box">
+        <h3>ViewRaw &amp; Результаты команд (последние события)</h3>
+        <div class="list" id="raw-list"></div>
+      </div>
+    </section>
+  </main>
+
+  <div class="toast-bar" id="ui-toast"></div>
+
+  <script>
+    let STATE = null;
+    let ACTIVE_CAT = 'All';
+
+    function toast(msg) {
+      const el = document.getElementById('ui-toast');
+      el.textContent = msg;
+      el.classList.add('show');
+      setTimeout(() => el.classList.remove('show'), 2600);
+    }
+
+    function switchTab(id, btn) {
+      document.querySelectorAll('.tab-panel').forEach(p => p.classList.remove('active'));
+      document.querySelectorAll('.nav-btn').forEach(b => b.classList.remove('active'));
+      document.getElementById('tab-' + id).classList.add('active');
+      if (btn) btn.classList.add('active');
+    }
+
+    function setCat(cat, el) {
+      ACTIVE_CAT = cat;
+      document.querySelectorAll('.chip').forEach(c => c.classList.remove('active'));
+      el.classList.add('active');
+      renderPlugins();
+    }
+
+    function esc(s) {
+      return String(s ?? '').replace(/[&<>"']/g, m => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[m]));
+    }
+
+    function fmtDur(sec) {
+      sec = Math.max(0, Math.floor(sec || 0));
+      const h = Math.floor(sec / 3600), m = Math.floor((sec % 3600) / 60), s = sec % 60;
+      const pad = n => String(n).padStart(2, '0');
+      return h > 0 ? `${h}:${pad(m)}:${pad(s)}` : `${pad(m)}:${pad(s)}`;
+    }
+
+    async function loadState() {
+      const r = await fetch('/api/state');
+      STATE = await r.json();
+      renderAll();
+    }
+
+    function renderAll() {
+      if (!STATE) return;
+      const d = STATE.dashboard;
+      const st = d.stats || {};
+      const cfg = STATE.config;
+
+      // Status dots
+      document.getElementById('dot-gw').className = 'dot ' + (st.gateway_connected ? 'ok' : '');
+      document.getElementById('txt-gw').textContent = st.gateway_connected ? 'Gateway: подключен' : 'Gateway: ожидание Phoenix';
+      document.getElementById('dot-ca').className = 'dot ' + (STATE.ca_installed ? 'ok' : '');
+      document.getElementById('txt-ca').textContent = STATE.ca_installed ? 'Root CA: установлен' : 'Root CA: не установлен';
+      document.getElementById('ca-banner').style.display = STATE.ca_installed ? 'none' : 'flex';
+
+      // Top cards
+      document.getElementById('st-user').textContent = st.self_username || 'Не подключён';
+      document.getElementById('st-tel').textContent = st.blocked_telemetry || 0;
+      document.getElementById('st-urls').textContent = st.cleaned_urls || 0;
+      document.getElementById('st-call').textContent = fmtDur(st.call_seconds || 0);
+      const viewers = st.stream_viewers || [];
+      document.getElementById('st-viewers').textContent = viewers.length ? viewers.join(', ') : '—';
+
+      // Badges
+      const enabledCount = Object.values(cfg.plugins || {}).filter(Boolean).length;
+      document.getElementById('cnt-plugins').textContent = `${enabledCount}/${STATE.catalog.length}`;
+      document.getElementById('cnt-logs').textContent = (d.logged_events || []).length;
+      document.getElementById('cnt-users').textContent = (d.remembered || []).length;
+      document.getElementById('cnt-guilds').textContent = (d.guilds || []).length;
+
+      renderPlugins();
+      renderLogs();
+      renderSocial();
+      renderGuilds();
+      renderVoiceStats();
+      renderRaw();
+      populateSettings(cfg);
+    }
+
+    function renderPlugins() {
+      const q = (document.getElementById('plugin-search').value || '').toLowerCase();
+      const grid = document.getElementById('plugins-grid');
+      const plugins = STATE.config.plugins || {};
+      const items = STATE.catalog.filter(p => {
+        if (ACTIVE_CAT !== 'All' && p.category !== ACTIVE_CAT) return false;
+        if (q && !(p.name + ' ' + p.description + ' ' + p.category).toLowerCase().includes(q)) return false;
+        return true;
+      });
+      grid.innerHTML = items.map(p => {
+        const on = !!plugins[p.id];
+        return `<div class="plugin-card ${on ? 'enabled' : ''}">
+          <div class="plugin-head">
+            <div class="plugin-title">${esc(p.name)}</div>
+            <label class="switch">
+              <input type="checkbox" ${on ? 'checked' : ''} onchange="togglePlugin('${p.id}', this.checked)" />
+              <span class="slider"></span>
+            </label>
+          </div>
+          <div class="plugin-desc">${esc(p.description)}</div>
+          <div class="plugin-meta">
+            <span class="tag">${esc(p.category)}</span>
+            <span class="tag">${esc(p.how_it_works)}</span>
+            ${p.hotkey ? `<span class="tag hk">${esc(p.hotkey)}</span>` : ''}
+          </div>
+        </div>`;
+      }).join('');
+    }
+
+    function renderLogs() {
+      const q = (document.getElementById('log-search').value || '').toLowerCase();
+      const logs = (STATE.dashboard.logged_events || []).filter(e =>
+        !q || (e.author_name + ' ' + e.old_content + ' ' + (e.new_content || '') + ' ' + e.channel_name).toLowerCase().includes(q)
+      );
+      const box = document.getElementById('logs-list');
+      if (!logs.length) { box.innerHTML = '<div style="color:var(--muted);font-size:13px">Пока пусто. Как только кто-то удалит или изменит сообщение, оно появится здесь в реальном времени.</div>'; return; }
+      box.innerHTML = logs.slice(0, 120).map(e => {
+        const tm = new Date(e.timestamp).toLocaleTimeString();
+        const badge = e.type === 'ghost_ping' ? '👻 GHOST PING' : e.type === 'edit' ? '✏️ EDIT' : '🗑 DELETE';
+        return `<div class="log-item ${esc(e.type)}">
+          <div class="log-meta">
+            <span><strong>${esc(e.author_name)}</strong> · ${esc(e.guild_name ? e.guild_name + ' / ' : '')}${esc(e.channel_name)}</span>
+            <span>${badge} · ${tm}</span>
+          </div>
+          ${e.type === 'edit'
+            ? `<div class="diff-old">${esc(e.old_content)}</div><div class="diff-new">${esc(e.new_content)}</div>`
+            : `<div>${esc(e.old_content)}</div>`}
+        </div>`;
+      }).join('');
+    }
+
+    function renderSocial() {
+      const d = STATE.dashboard;
+      // Relationships
+      const rels = d.relationships || [];
+      document.getElementById('rel-list').innerHTML = rels.length
+        ? rels.map(r => `<div class="log-item"><div class="log-meta"><strong>${esc(r.target_name)}</strong><span>${new Date(r.timestamp).toLocaleString()}</span></div><div>${esc(r.details)} (ID: ${esc(r.target_id)})</div></div>`).join('')
+        : '<div style="color:var(--muted);font-size:13px">Событий удалений пока нет.</div>';
+
+      // Live VC
+      const vcs = d.voice_states || [];
+      document.getElementById('vc-live-body').innerHTML = vcs.length
+        ? vcs.map(v => `<tr><td>${esc(v.username)}</td><td>${esc(v.guild_name || v.guild_id)}</td><td>#${esc(v.channel_name || v.channel_id)}</td><td>${v.self_stream?'📺 Стрим ':''}${v.self_video?'📷 Кам ':''}${v.self_deaf?'🔇 Deaf ':''}${v.self_mute?'🎙 Mute':''}</td></tr>`).join('')
+        : '<tr><td colspan="4" style="color:var(--muted)">Никто в отслеживаемых войсах не замечен</td></tr>';
+
+      // Presences
+      const pres = d.presences || [];
+      document.getElementById('pres-body').innerHTML = pres.slice(0, 100).map(p => {
+        const plats = Object.keys(p.client_status || {}).map(k => k === 'desktop' ? '🖥️ Desktop' : k === 'mobile' ? '📱 Mobile' : '🌐 Web').join(' ');
+        return `<tr><td>${esc(p.username)}</td><td>${esc(p.status)}</td><td>${plats || '—'}</td><td>${esc(p.activity || '—')}</td></tr>`;
+      }).join('') || '<tr><td colspan="4" style="color:var(--muted)">Ожидание событий PRESENCE_UPDATE...</td></tr>';
+
+      // Streaks
+      const stks = d.streaks || [];
+      document.getElementById('streaks-body').innerHTML = stks.map(s => `<tr><td>${esc(s.username || s.channel_id)}</td><td>🔥 ${s.current_streak} дн.</td><td>🏆 ${s.best_streak} дн.</td><td>${esc(s.last_day)}</td></tr>`).join('')
+        || '<tr><td colspan="4" style="color:var(--muted)">Серии начнут копиться после первых ЛС</td></tr>';
+
+      renderRemembered();
+    }
+
+    function renderRemembered() {
+      const q = (document.getElementById('user-search').value || '').toLowerCase();
+      const list = (STATE.dashboard.remembered || []).filter(u =>
+        !q || (u.username + ' ' + u.global_name + ' ' + u.id).toLowerCase().includes(q)
+      );
+      document.getElementById('rem-body').innerHTML = list.slice(0, 100).map(u =>
+        `<tr><td><strong>${esc(u.global_name || u.username)}</strong> <span style="color:var(--muted)">@${esc(u.username)}</span></td><td><code>${esc(u.id)}</code></td><td>${esc((u.seen_guilds || []).slice(0,3).join(', '))}</td><td>${new Date(u.last_seen).toLocaleString()}</td></tr>`
+      ).join('') || '<tr><td colspan="4" style="color:var(--muted)">Пусто</td></tr>';
+    }
+
+    function renderGuilds() {
+      const gs = STATE.dashboard.guilds || [];
+      const box = document.getElementById('guilds-list');
+      if (!gs.length) { box.innerHTML = '<div style="color:var(--muted);font-size:13px">Подключи Phoenix через FoundPhoenix — серверы и скрытые каналы появятся автоматически.</div>'; return; }
+      box.innerHTML = gs.map(g => {
+        const chans = Object.values(g.channels || {});
+        const hidden = chans.filter(c => c.hidden);
+        const voices = chans.filter(c => c.type === 2);
+        return `<details class="panel-box" style="margin-bottom:8px;cursor:pointer">
+          <summary style="font-weight:700;font-size:14px">${esc(g.name)} <span style="color:var(--muted);font-weight:400">· 👥 ${g.member_count} · 🚀 Lv.${g.boost_tier} (${g.boost_count}) · 🔒 Скрытых/огранич.: ${hidden.length} · 🔊 Войсов: ${voices.length}</span></summary>
+          <div style="margin-top:10px;display:flex;flex-wrap:wrap;gap:6px">
+            ${chans.sort((a,b) => (b.hidden?1:0) - (a.hidden?1:0)).map(c =>
+              `<span class="tag ${c.hidden ? 'hk' : ''}" title="${esc(c.topic || 'ID: ' + c.id)}">${c.hidden ? '🔒 ' : ''}${c.type === 2 ? '🔊 ' : '#'}${esc(c.name)}</span>`
+            ).join('')}
+          </div>
+        </details>`;
+      }).join('');
+    }
+
+    function renderVoiceStats() {
+      const vs = STATE.dashboard.voice_stats || [];
+      document.getElementById('vstats-body').innerHTML = vs.map(v =>
+        `<tr><td>${esc(v.username)}</td><td><strong>${fmtDur(v.total_seconds)}</strong></td><td>${v.sessions}</td></tr>`
+      ).join('') || '<tr><td colspan="3" style="color:var(--muted)">Статистика копится автоматически во время звонков</td></tr>';
+    }
+
+    function renderRaw() {
+      const raws = STATE.dashboard.raw_captures || [];
+      document.getElementById('raw-list').innerHTML = raws.slice(0, 25).map(r =>
+        `<div class="log-item edit"><div class="log-meta"><strong>[${esc(r.source)}] ${esc(r.label)}</strong><span>${new Date(r.timestamp).toLocaleTimeString()}</span></div><pre>${esc(r.payload)}</pre></div>`
+      ).join('') || '<div style="color:var(--muted);font-size:13px">Нет захваченных событий</div>';
+    }
+
+    let settingsPopulated = false;
+    function populateSettings(cfg) {
+      if (settingsPopulated) return;
+      settingsPopulated = true;
+      document.getElementById('cfg-exe').value = cfg.phoenix_exe_path || '';
+      document.getElementById('cfg-prefix').value = cfg.command_prefix || '!';
+      document.getElementById('cfg-del-prefix').value = cfg.deleted_prefix || '🗑 [удалено] ';
+      document.getElementById('cfg-lang').value = cfg.translate_target_lang || 'ru';
+      document.getElementById('cfg-bypass-u').value = (cfg.bypass_status_users || []).join(', ');
+      document.getElementById('cfg-bypass-c').value = (cfg.bypass_status_channels || []).join(', ');
+      document.getElementById('cfg-keep-del').checked = !!cfg.keep_deleted_in_chat;
+      document.getElementById('cfg-fd-mute').checked = !!cfg.fake_deafen_also_mute;
+      document.getElementById('cfg-toasts').checked = !!cfg.notify_toasts;
+      document.getElementById('cfg-follow').value = cfg.follow_user_id || '';
+      document.getElementById('cfg-wait-ch').value = cfg.wait_slot_channel_id || '';
+      document.getElementById('cfg-wait-g').value = cfg.wait_slot_guild_id || '';
+      if (cfg.custom_rpc) {
+        document.getElementById('rpc-en').checked = !!cfg.custom_rpc.enabled;
+        document.getElementById('rpc-appid').value = cfg.custom_rpc.application_id || '';
+        document.getElementById('rpc-details').value = cfg.custom_rpc.details || '';
+        document.getElementById('rpc-state').value = cfg.custom_rpc.state || '';
+        document.getElementById('rpc-img').value = cfg.custom_rpc.large_image_key || '';
+        document.getElementById('rpc-b1l').value = cfg.custom_rpc.button1_label || '';
+        document.getElementById('rpc-b1u').value = cfg.custom_rpc.button1_url || '';
+      }
+      if (cfg.music_rpc) {
+        document.getElementById('mrpc-en').checked = !!cfg.music_rpc.enabled;
+        document.getElementById('mrpc-prov').value = cfg.music_rpc.provider || 'lastfm';
+        document.getElementById('mrpc-user').value = cfg.music_rpc.username || '';
+        document.getElementById('mrpc-key').value = cfg.music_rpc.lastfm_api_key || '';
+      }
+    }
+
+    async function togglePlugin(id, enabled) {
+      await fetch('/api/plugins/toggle', { method: 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify({id, enabled}) });
+      STATE.config.plugins[id] = enabled;
+      renderPlugins();
+      toast(`${id}: ${enabled ? 'включён' : 'выключен'}`);
+    }
+
+    async function saveSettings() {
+      const splitCSV = v => v.split(',').map(x => x.trim()).filter(Boolean);
+      const body = {
+        phoenix_exe_path: document.getElementById('cfg-exe').value.trim(),
+        command_prefix: document.getElementById('cfg-prefix').value.trim() || '!',
+        deleted_prefix: document.getElementById('cfg-del-prefix').value,
+        translate_target_lang: document.getElementById('cfg-lang').value.trim() || 'ru',
+        bypass_status_users: splitCSV(document.getElementById('cfg-bypass-u').value),
+        bypass_status_channels: splitCSV(document.getElementById('cfg-bypass-c').value),
+        keep_deleted_in_chat: document.getElementById('cfg-keep-del').checked,
+        fake_deafen_also_mute: document.getElementById('cfg-fd-mute').checked,
+        notify_toasts: document.getElementById('cfg-toasts').checked,
+        follow_user_id: document.getElementById('cfg-follow').value.trim(),
+        wait_slot_channel_id: document.getElementById('cfg-wait-ch').value.trim(),
+        wait_slot_guild_id: document.getElementById('cfg-wait-g').value.trim(),
+        custom_rpc: {
+          enabled: document.getElementById('rpc-en').checked,
+          application_id: document.getElementById('rpc-appid').value.trim(),
+          details: document.getElementById('rpc-details').value,
+          state: document.getElementById('rpc-state').value,
+          large_image_key: document.getElementById('rpc-img').value.trim(),
+          button1_label: document.getElementById('rpc-b1l').value.trim(),
+          button1_url: document.getElementById('rpc-b1u').value.trim(),
+          show_timestamp: true
+        },
+        music_rpc: {
+          enabled: document.getElementById('mrpc-en').checked,
+          provider: document.getElementById('mrpc-prov').value,
+          username: document.getElementById('mrpc-user').value.trim(),
+          lastfm_api_key: document.getElementById('mrpc-key').value.trim(),
+          show_song_as_name: true,
+          poll_interval_sec: 15
+        }
+      };
+      const r = await fetch('/api/settings', { method: 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify(body) });
+      if (r.ok) toast('Настройки сохранены!');
+    }
+
+    async function installCA() {
+      toast('Подтверди окно Windows для добавления FoundPhoenix Root CA...');
+      const r = await fetch('/api/actions/install-ca', { method: 'POST' });
+      const j = await r.json();
+      if (j.ok && j.installed) { toast('Root CA установлен! Теперь перезапусти Phoenix.'); loadState(); }
+      else toast('Ошибка: ' + (j.error || 'отменено'));
+    }
+
+    async function uninstallCA() {
+      const r = await fetch('/api/actions/uninstall-ca', { method: 'POST' });
+      const j = await r.json();
+      toast(j.ok ? 'Root CA удалён из Windows.' : 'Ошибка: ' + j.error);
+      loadState();
+    }
+
+    async function launchPhoenix(restart) {
+      const r = await fetch('/api/actions/launch-phoenix', { method: 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify({restart}) });
+      const j = await r.json();
+      toast(j.ok ? 'Discord Phoenix запущен через FoundPhoenix!' : 'Ошибка: ' + j.error);
+    }
+
+    async function readAll() {
+      const r = await fetch('/api/actions/read-all', { method: 'POST' });
+      const j = await r.json();
+      toast(j.ok ? `Прочитано каналов: ${j.acked}` : 'Ошибка: ' + j.error);
+    }
+
+    async function randomVC() {
+      const r = await fetch('/api/actions/random-vc', { method: 'POST', headers: {'Content-Type':'application/json'}, body: '{}' });
+      const j = await r.json();
+      toast(j.ok ? `Подключен к: ${j.channel}` : 'Ошибка: ' + j.error);
+    }
+
+    async function clearLogs() {
+      await fetch('/api/actions/clear-logs', { method: 'POST' });
+      toast('Логи очищены');
+      loadState();
+    }
+
+    async function resetOverlay() {
+      await fetch('/api/actions/reset-overlay', { method: 'POST' });
+      toast('Позиции оверлей-кнопок сброшены (ПКМ по панели — перетащить)');
+    }
+
+    // Live SSE + periodic refresh
+    loadState();
+    const es = new EventSource('/api/events');
+    es.onmessage = () => loadState();
+    setInterval(loadState, 5000);
+  </script>
+</body>
+</html>

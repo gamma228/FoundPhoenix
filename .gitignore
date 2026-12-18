@@ -1,0 +1,19 @@
+# Local runtime data, private CA keys, configs, logs, downloads
+data/
+*.pem
+*.key
+*.crt
+*.db
+*.tmp
+
+# Built binaries (distributed via GitHub Releases)
+FoundPhoenix.exe
+*.exe
+*.dll
+*.log
+
+# OS / Editor
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
