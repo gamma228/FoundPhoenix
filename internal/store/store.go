@@ -36,20 +36,39 @@ type CachedMessage struct {
 }
 
 type LoggedEvent struct {
-	ID           string       `json:"id"`
-	Type         string       `json:"type"` // "delete", "edit", "ghost_ping", "bulk_delete"
-	MessageID    string       `json:"message_id"`
-	ChannelID    string       `json:"channel_id"`
-	ChannelName  string       `json:"channel_name"`
-	GuildID      string       `json:"guild_id"`
-	GuildName    string       `json:"guild_name"`
-	AuthorID     string       `json:"author_id"`
-	AuthorName   string       `json:"author_name"`
-	AuthorAvatar string       `json:"author_avatar"`
-	OldContent   string       `json:"old_content"`
-	NewContent   string       `json:"new_content,omitempty"`
-	Attachments  []Attachment `json:"attachments,omitempty"`
-	Timestamp    time.Time    `json:"timestamp"`
+	ID              string       `json:"id"`
+	Type            string       `json:"type"` // "delete", "edit", "ghost_ping", "bulk_delete"
+	MessageID       string       `json:"message_id"`
+	ChannelID       string       `json:"channel_id"`
+	ChannelName     string       `json:"channel_name"`
+	GuildID         string       `json:"guild_id"`
+	GuildName       string       `json:"guild_name"`
+	AuthorID        string       `json:"author_id"`
+	AuthorName      string       `json:"author_name"`
+	AuthorAvatar    string       `json:"author_avatar"`
+	OldContent      string       `json:"old_content"`
+	NewContent      string       `json:"new_content,omitempty"`
+	Attachments     []Attachment `json:"attachments,omitempty"`
+	PersistedInChat bool         `json:"persisted_in_chat,omitempty"`
+	Timestamp       time.Time    `json:"timestamp"`
+}
+
+// PersistedDeletedMsg holds the full Discord Message JSON object of a deleted message
+// so FoundPhoenix can re-inject it into GET /channels/{id}/messages even after Discord/PC restarts.
+type PersistedDeletedMsg struct {
+	MessageID string         `json:"message_id"`
+	ChannelID string         `json:"channel_id"`
+	GuildID   string         `json:"guild_id"`
+	AuthorID  string         `json:"author_id"`
+	DeletedAt time.Time      `json:"deleted_at"`
+	Payload   map[string]any `json:"payload"`
+}
+
+// PersistedEditHistory keeps edit chains across restarts so inline edit history persists too.
+type PersistedEditHistory struct {
+	MessageID string   `json:"message_id"`
+	ChannelID string   `json:"channel_id"`
+	Versions  []string `json:"versions"`
 }
 
 type RelationshipEvent struct {
@@ -150,13 +169,15 @@ type SSEEvent struct {
 }
 
 type persistedState struct {
-	LoggedEvents       []LoggedEvent               `json:"logged_events"`
-	RelationshipEvents []RelationshipEvent         `json:"relationship_events"`
-	RememberedUsers    map[string]*RememberedUser  `json:"remembered_users"`
-	Streaks            map[string]*StreakRecord    `json:"streaks"`
-	VoiceStats         map[string]*VoiceStatRecord `json:"voice_stats"`
-	LastVoiceGuildID   string                      `json:"last_voice_guild_id"`
-	LastVoiceChannelID string                      `json:"last_voice_channel_id"`
+	LoggedEvents       []LoggedEvent                    `json:"logged_events"`
+	PersistedDeleted   map[string]*PersistedDeletedMsg  `json:"persisted_deleted"`
+	PersistedEdits     map[string]*PersistedEditHistory `json:"persisted_edits"`
+	RelationshipEvents []RelationshipEvent              `json:"relationship_events"`
+	RememberedUsers    map[string]*RememberedUser       `json:"remembered_users"`
+	Streaks            map[string]*StreakRecord         `json:"streaks"`
+	VoiceStats         map[string]*VoiceStatRecord      `json:"voice_stats"`
+	LastVoiceGuildID   string                           `json:"last_voice_guild_id"`
+	LastVoiceChannelID string                           `json:"last_voice_channel_id"`
 }
 
 type Store struct {
@@ -200,6 +221,8 @@ type Store struct {
 
 	// Persisted collections
 	LoggedEvents       []LoggedEvent
+	PersistedDeleted   map[string]*PersistedDeletedMsg  // msgID -> full deleted message
+	PersistedEdits     map[string]*PersistedEditHistory // msgID -> previous content versions
 	RelationshipEvents []RelationshipEvent
 	RememberedUsers    map[string]*RememberedUser
 	Streaks            map[string]*StreakRecord
@@ -211,7 +234,10 @@ type Store struct {
 	subMu sync.Mutex
 	subs  map[chan SSEEvent]struct{}
 
-	dirty bool
+	saveMu sync.Mutex
+	saveCh chan struct{}
+	stopCh chan struct{}
+	dirty  bool
 }
 
 func New(dataDir string) *Store {
@@ -228,10 +254,14 @@ func New(dataDir string) *Store {
 		VoiceStates:      make(map[string]*VoiceStateInfo),
 		UnreadChans:      make(map[string]string),
 		VoiceSessionWith: make(map[string]time.Time),
+		PersistedDeleted: make(map[string]*PersistedDeletedMsg),
+		PersistedEdits:   make(map[string]*PersistedEditHistory),
 		RememberedUsers:  make(map[string]*RememberedUser),
 		Streaks:          make(map[string]*StreakRecord),
 		VoiceStats:       make(map[string]*VoiceStatRecord),
 		subs:             make(map[chan SSEEvent]struct{}),
+		saveCh:           make(chan struct{}, 1),
+		stopCh:           make(chan struct{}),
 	}
 	s.load()
 	go s.autoSaveLoop()
@@ -252,6 +282,12 @@ func (s *Store) load() {
 		return
 	}
 	s.LoggedEvents = ps.LoggedEvents
+	if ps.PersistedDeleted != nil {
+		s.PersistedDeleted = ps.PersistedDeleted
+	}
+	if ps.PersistedEdits != nil {
+		s.PersistedEdits = ps.PersistedEdits
+	}
 	s.RelationshipEvents = ps.RelationshipEvents
 	if ps.RememberedUsers != nil {
 		s.RememberedUsers = ps.RememberedUsers
@@ -264,12 +300,22 @@ func (s *Store) load() {
 	}
 	s.LastVoiceGuildID = ps.LastVoiceGuildID
 	s.LastVoiceChannelID = ps.LastVoiceChannelID
+	// Sync PersistedInChat flags on loaded logged events
+	for i := range s.LoggedEvents {
+		_, exists := s.PersistedDeleted[s.LoggedEvents[i].MessageID]
+		s.LoggedEvents[i].PersistedInChat = exists
+	}
 }
 
 func (s *Store) Save() {
+	s.saveMu.Lock()
+	defer s.saveMu.Unlock()
+
 	s.mu.RLock()
 	ps := persistedState{
 		LoggedEvents:       s.LoggedEvents,
+		PersistedDeleted:   s.PersistedDeleted,
+		PersistedEdits:     s.PersistedEdits,
 		RelationshipEvents: s.RelationshipEvents,
 		RememberedUsers:    s.RememberedUsers,
 		Streaks:            s.Streaks,
@@ -289,16 +335,42 @@ func (s *Store) Save() {
 	}
 }
 
+func (s *Store) SaveAsync() {
+	select {
+	case s.saveCh <- struct{}{}:
+	default:
+	}
+}
+
+func (s *Store) Close() {
+	select {
+	case <-s.stopCh:
+	default:
+		close(s.stopCh)
+	}
+	s.Save()
+}
+
 func (s *Store) autoSaveLoop() {
 	t := time.NewTicker(10 * time.Second)
 	defer t.Stop()
-	for range t.C {
-		s.mu.Lock()
-		d := s.dirty
-		s.dirty = false
-		s.mu.Unlock()
-		if d {
+	for {
+		select {
+		case <-s.stopCh:
+			return
+		case <-s.saveCh:
+			s.mu.Lock()
+			s.dirty = false
+			s.mu.Unlock()
 			s.Save()
+		case <-t.C:
+			s.mu.Lock()
+			d := s.dirty
+			s.dirty = false
+			s.mu.Unlock()
+			if d {
+				s.Save()
+			}
 		}
 	}
 }
@@ -449,13 +521,142 @@ func (s *Store) AddLoggedEvent(ev LoggedEvent) {
 			ev.GuildName = g.Name
 		}
 	}
+	if _, ok := s.PersistedDeleted[ev.MessageID]; ok {
+		ev.PersistedInChat = true
+	}
 	s.LoggedEvents = append([]LoggedEvent{ev}, s.LoggedEvents...)
-	if len(s.LoggedEvents) > 1500 {
-		s.LoggedEvents = s.LoggedEvents[:1500]
+	if len(s.LoggedEvents) > 5000 {
+		s.LoggedEvents = s.LoggedEvents[:5000]
 	}
 	s.dirty = true
 	s.mu.Unlock()
+	s.SaveAsync()
 	s.Broadcast("message_log", ev)
+}
+
+func (s *Store) SavePersistedDeleted(rec *PersistedDeletedMsg) {
+	if rec == nil || rec.MessageID == "" || rec.ChannelID == "" {
+		return
+	}
+	s.mu.Lock()
+	if len(s.PersistedDeleted) > 2500 {
+		// Evict oldest persisted deleted message
+		var oldestID string
+		var oldestT time.Time
+		for id, v := range s.PersistedDeleted {
+			if oldestID == "" || v.DeletedAt.Before(oldestT) {
+				oldestID = id
+				oldestT = v.DeletedAt
+			}
+		}
+		if oldestID != "" {
+			delete(s.PersistedDeleted, oldestID)
+		}
+	}
+	s.PersistedDeleted[rec.MessageID] = rec
+	for i := range s.LoggedEvents {
+		if s.LoggedEvents[i].MessageID == rec.MessageID {
+			s.LoggedEvents[i].PersistedInChat = true
+		}
+	}
+	s.dirty = true
+	s.mu.Unlock()
+	s.SaveAsync()
+}
+
+func (s *Store) SavePersistedEdit(msgID, channelID string, versions []string) {
+	if msgID == "" || len(versions) == 0 {
+		return
+	}
+	cp := append([]string(nil), versions...)
+	s.mu.Lock()
+	s.PersistedEdits[msgID] = &PersistedEditHistory{
+		MessageID: msgID,
+		ChannelID: channelID,
+		Versions:  cp,
+	}
+	s.dirty = true
+	s.mu.Unlock()
+	s.SaveAsync()
+}
+
+func (s *Store) GetPersistedEdit(msgID string) []string {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	if e, ok := s.PersistedEdits[msgID]; ok {
+		return append([]string(nil), e.Versions...)
+	}
+	return nil
+}
+
+func (s *Store) GetPersistedDeletedForChannel(channelID string) []*PersistedDeletedMsg {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	var out []*PersistedDeletedMsg
+	for _, rec := range s.PersistedDeleted {
+		if rec.ChannelID == channelID {
+			out = append(out, rec)
+		}
+	}
+	return out
+}
+
+// DismissDeletedMessages removes deleted messages from persistent chat restoration (and optionally from log history).
+// Returns the dismissed (channelID, guildID, messageID) tuples so the caller can also live-delete them from Phoenix.
+func (s *Store) DismissDeletedMessages(messageIDs []string, alsoRemoveFromLogs bool) []PersistedDeletedMsg {
+	idSet := make(map[string]bool, len(messageIDs))
+	for _, id := range messageIDs {
+		if id != "" {
+			idSet[id] = true
+		}
+	}
+	var removed []PersistedDeletedMsg
+	s.mu.Lock()
+	for id := range idSet {
+		if rec, ok := s.PersistedDeleted[id]; ok {
+			removed = append(removed, *rec)
+			delete(s.PersistedDeleted, id)
+		}
+	}
+	if alsoRemoveFromLogs {
+		kept := s.LoggedEvents[:0]
+		for _, ev := range s.LoggedEvents {
+			if !idSet[ev.MessageID] && !idSet[ev.ID] {
+				kept = append(kept, ev)
+			}
+		}
+		s.LoggedEvents = kept
+	} else {
+		for i := range s.LoggedEvents {
+			if idSet[s.LoggedEvents[i].MessageID] {
+				s.LoggedEvents[i].PersistedInChat = false
+			}
+		}
+	}
+	s.dirty = true
+	s.mu.Unlock()
+	s.SaveAsync()
+	s.Broadcast("message_log_update", map[string]any{"removed": len(removed)})
+	return removed
+}
+
+func (s *Store) ClearChannelPersistedDeleted(channelID string, alsoRemoveLogs bool) []PersistedDeletedMsg {
+	var ids []string
+	s.mu.RLock()
+	for id, rec := range s.PersistedDeleted {
+		if rec.ChannelID == channelID {
+			ids = append(ids, id)
+		}
+	}
+	if alsoRemoveLogs {
+		for _, ev := range s.LoggedEvents {
+			if ev.ChannelID == channelID {
+				ids = append(ids, ev.ID)
+			}
+		}
+	}
+	s.mu.RUnlock()
+	return s.DismissDeletedMessages(ids, alsoRemoveLogs)
 }
 
 func (s *Store) AddRelationshipEvent(ev RelationshipEvent) {
@@ -677,6 +878,7 @@ func (s *Store) GetStats() map[string]any {
 		"suppressed_typing": s.SuppressedTyping,
 		"commands_run":      s.CommandsRun,
 		"logged_events":     len(s.LoggedEvents),
+		"persisted_deleted": len(s.PersistedDeleted),
 		"remembered_users":  len(s.RememberedUsers),
 		"guilds_count":      len(s.Guilds),
 		"active_voice_chan": s.ActiveVoiceChan,
@@ -760,6 +962,7 @@ func (s *Store) getStatsLocked() map[string]any {
 		"suppressed_typing": s.SuppressedTyping,
 		"commands_run":      s.CommandsRun,
 		"logged_events":     len(s.LoggedEvents),
+		"persisted_deleted": len(s.PersistedDeleted),
 		"remembered_users":  len(s.RememberedUsers),
 		"guilds_count":      len(s.Guilds),
 		"active_voice_chan": s.ActiveVoiceChan,

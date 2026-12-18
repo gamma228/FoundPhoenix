@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/url"
 	"regexp"
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -148,6 +149,51 @@ func (e *Engine) ReapplyActivityToggle() {
 	e.bridgeMu.RUnlock()
 	if b != nil && b.IsConnected() {
 		_ = b.SendToUpstream(raw)
+	}
+}
+
+// DismissFromChat removes persisted deleted messages from disk (and optionally log archive)
+// and pushes live MESSAGE_DELETE frames to Phoenix so they vanish from chat immediately.
+func (e *Engine) DismissFromChat(messageIDs []string, alsoRemoveFromLogs bool) int {
+	removed := e.store.DismissDeletedMessages(messageIDs, alsoRemoveFromLogs)
+	e.sendLiveDeletesToPhoenix(removed)
+	return len(removed)
+}
+
+// ClearChannelDeleted dismisses all persisted deleted messages in a specific channel.
+func (e *Engine) ClearChannelDeleted(channelID string, alsoRemoveFromLogs bool) int {
+	removed := e.store.ClearChannelPersistedDeleted(channelID, alsoRemoveFromLogs)
+	e.sendLiveDeletesToPhoenix(removed)
+	return len(removed)
+}
+
+func (e *Engine) sendLiveDeletesToPhoenix(removed []store.PersistedDeletedMsg) {
+	if len(removed) == 0 {
+		return
+	}
+	e.bridgeMu.RLock()
+	b := e.bridge
+	e.bridgeMu.RUnlock()
+	if b == nil || !b.IsConnected() {
+		return
+	}
+	for _, rec := range removed {
+		d := map[string]any{
+			"id":         rec.MessageID,
+			"channel_id": rec.ChannelID,
+		}
+		if rec.GuildID != "" {
+			d["guild_id"] = rec.GuildID
+		}
+		frame := map[string]any{
+			"op": 0,
+			"t":  "MESSAGE_DELETE",
+			"s":  nil,
+			"d":  d,
+		}
+		if raw, err := json.Marshal(frame); err == nil {
+			_ = b.SendToClient(raw)
+		}
 	}
 }
 
@@ -321,20 +367,129 @@ func (e *Engine) OnRESTResponse(req *http.Request, resp *http.Response, body []b
 		return nil
 	}
 
+	modified := false
+	curBody := body
+
+	// 1. Capture REST message history & merge persisted deleted messages / edit histories across restarts!
 	if req.Method == http.MethodGet && reMsgEndpoint.MatchString(req.URL.Path) {
+		m := reMsgEndpoint.FindStringSubmatch(req.URL.Path)
+		channelID := m[1]
 		var msgs []map[string]any
-		if json.Unmarshal(body, &msgs) == nil {
-			for _, m := range msgs {
-				e.cacheMessageMap(m)
+		if json.Unmarshal(curBody, &msgs) == nil {
+			existingIDs := make(map[string]bool, len(msgs))
+			var minID, maxID uint64
+			for _, msgMap := range msgs {
+				e.cacheMessageMap(msgMap)
+				idStr, _ := msgMap["id"].(string)
+				existingIDs[idStr] = true
+				if idNum, err := strconv.ParseUint(idStr, 10, 64); err == nil {
+					if minID == 0 || idNum < minID {
+						minID = idNum
+					}
+					if idNum > maxID {
+						maxID = idNum
+					}
+				}
+			}
+
+			if e.cfg.IsEnabled("MessageLoggerEnhanced") && e.cfg.Snapshot().KeepDeletedInChat {
+				merged := false
+
+				// Re-apply persisted inline edit histories after restart
+				for _, msgMap := range msgs {
+					idStr, _ := msgMap["id"].(string)
+					if versions := e.store.GetPersistedEdit(idStr); len(versions) > 0 {
+						curContent, _ := msgMap["content"].(string)
+						if !strings.Contains(curContent, "-# ✏️ ~~") {
+							var histLines []string
+							for _, h := range versions {
+								cleanH := strings.ReplaceAll(strings.TrimSpace(h), "\n", " ")
+								if len(cleanH) > 160 {
+									cleanH = cleanH[:157] + "..."
+								}
+								if cleanH != "" {
+									histLines = append(histLines, fmt.Sprintf("-# ✏️ ~~%s~~", cleanH))
+								}
+							}
+							if len(histLines) > 0 {
+								msgMap["content"] = curContent + "\n" + strings.Join(histLines, "\n")
+								merged = true
+							}
+						}
+					}
+				}
+
+				// Merge persisted deleted messages back into this channel's history window
+				persisted := e.store.GetPersistedDeletedForChannel(channelID)
+				if len(persisted) > 0 {
+					q := req.URL.Query()
+					beforeID, _ := strconv.ParseUint(q.Get("before"), 10, 64)
+					afterID, _ := strconv.ParseUint(q.Get("after"), 10, 64)
+					isInitialLoad := beforeID == 0 && afterID == 0 && q.Get("around") == ""
+					limit := 50
+					if lv, err := strconv.Atoi(q.Get("limit")); err == nil && lv > 0 {
+						limit = lv
+					}
+					shortPage := len(msgs) < limit
+
+					for _, rec := range persisted {
+						if existingIDs[rec.MessageID] || rec.Payload == nil {
+							continue
+						}
+						idNum, err := strconv.ParseUint(rec.MessageID, 10, 64)
+						if err != nil {
+							continue
+						}
+						include := false
+						if isInitialLoad {
+							if shortPage || minID == 0 || idNum >= minID {
+								include = true
+							}
+						} else if beforeID > 0 {
+							if idNum < beforeID && (shortPage || minID == 0 || idNum >= minID) {
+								include = true
+							}
+						} else if afterID > 0 {
+							if idNum > afterID && (shortPage || maxID == 0 || idNum <= maxID) {
+								include = true
+							}
+						}
+						if include {
+							msgs = append(msgs, deepCloneMap(rec.Payload))
+							existingIDs[rec.MessageID] = true
+							merged = true
+						}
+					}
+
+					if merged {
+						sort.Slice(msgs, func(i, j int) bool {
+							si, _ := msgs[i]["id"].(string)
+							sj, _ := msgs[j]["id"].(string)
+							ni, _ := strconv.ParseUint(si, 10, 64)
+							nj, _ := strconv.ParseUint(sj, 10, 64)
+							return ni > nj
+						})
+					}
+				}
+
+				if merged {
+					if b, err := json.Marshal(msgs); err == nil {
+						curBody = b
+						modified = true
+					}
+				}
 			}
 		}
 	}
 
-	if e.cfg.IsEnabled("FixImagesQuality") && bytes.Contains(body, []byte("media.discordapp.net")) {
-		replaced := fixMediaQualityBytes(body)
-		if replaced != nil {
-			return replaced
+	if e.cfg.IsEnabled("FixImagesQuality") && bytes.Contains(curBody, []byte("media.discordapp.net")) {
+		if replaced := fixMediaQualityBytes(curBody); replaced != nil {
+			curBody = replaced
+			modified = true
 		}
+	}
+	if modified {
+		return curBody
 	}
 	return nil
 }
@@ -1021,6 +1176,7 @@ func (e *Engine) handleMessageUpdate(frame map[string]any, d map[string]any, raw
 		NewContent:   newContent,
 		Timestamp:    time.Now(),
 	})
+	e.store.SavePersistedEdit(id, old.ChannelID, old.EditHistory)
 
 	// Equicord-style inline edit history right inside Phoenix chat!
 	if e.cfg.Snapshot().KeepDeletedInChat {
@@ -1152,6 +1308,16 @@ func (e *Engine) handleMessageDelete(frame map[string]any, d map[string]any, raw
 		}
 		embeds = append(embeds, delEmbed)
 		fullMsg["embeds"] = embeds
+
+		// Persist full deleted message to disk so it survives Discord restarts & PC reboots!
+		e.store.SavePersistedDeleted(&store.PersistedDeletedMsg{
+			MessageID: id,
+			ChannelID: cid,
+			GuildID:   gid,
+			AuthorID:  authorID,
+			DeletedAt: time.Now(),
+			Payload:   deepCloneMap(fullMsg),
+		})
 
 		updFrame := map[string]any{
 			"op": 0,
@@ -1368,6 +1534,7 @@ func (e *Engine) handleChatCommand(channelID, nonce, trimmed string, payload map
 			"Реплай `!dl` — скачать вложения/войсы | `!export` — экспорт в Markdown",
 			"Реплай `!zip` — список файлов ZIP | `!ris` — поиск по картинке",
 			"Реплай `!icon` — аватар 1024px | `!raw` — JSON сообщения",
+			"Реплай `!del` — убрать удалёнку из чата | `!cleardel` — очистить все удалёнки канала",
 			"`!serverinfo`, `!hidden` — инфо и скрытые каналы текущего сервера",
 			"`!deafen`, `!activity`, `!silent`, `!follow @user`, `!wait #ch`, `!randomvc`, `!readall`",
 			"**Хоткей `Alt+P`** — открыть всплывающую Command Palette!",
@@ -1633,6 +1800,31 @@ func (e *Engine) handleChatCommand(channelID, nonce, trimmed string, payload map
 			return "", e.localEmbedResponse(channelID, nonce, "ReadAllNotifications", err.Error(), 0xF23F43, "")
 		}
 		return "", e.localEmbedResponse(channelID, nonce, "ReadAllNotifications", fmt.Sprintf("Отмечено прочитанными: **%d**", n), 0x23A55A, "")
+
+	case "del", "dismiss":
+		var targetID string
+		if mr, ok := payload["message_reference"].(map[string]any); ok {
+			targetID, _ = mr["message_id"].(string)
+		}
+		if targetID == "" && arg != "" {
+			targetID = strings.TrimSpace(arg)
+		}
+		if targetID == "" {
+			return "", e.localEmbedResponse(channelID, nonce, "MessageLogger", "Ответь (Reply) на удалённое сообщение и напиши `!del`, чтобы убрать его из чата.", 0xF0B232, "")
+		}
+		e.store.IncCommandsRun()
+		alsoLogs := strings.Contains(strings.ToLower(arg), "all") || strings.Contains(strings.ToLower(arg), "forever")
+		n := e.DismissFromChat([]string{targetID}, alsoLogs)
+		if n == 0 {
+			return "", e.localEmbedResponse(channelID, nonce, "MessageLogger", "Эта запись не найдена среди сохранённых удалёнок.", 0xF0B232, "")
+		}
+		return "", e.localEmbedResponse(channelID, nonce, "🧹 Удалёнка убрана", "Сообщение удалено из кэша чата (больше не появится после перезапуска).", 0x23A55A, "")
+
+	case "cleardel", "clearlogs":
+		e.store.IncCommandsRun()
+		alsoLogs := strings.Contains(strings.ToLower(arg), "all")
+		n := e.ClearChannelDeleted(channelID, alsoLogs)
+		return "", e.localEmbedResponse(channelID, nonce, "🧹 Очистка удалёнок канала", fmt.Sprintf("Убрано удалённых сообщений из этого канала: **%d**", n), 0x23A55A, "")
 	}
 
 	return "", nil

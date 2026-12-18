@@ -278,14 +278,61 @@
 
     <!-- TAB: LOGGER -->
     <section id="tab-logger" class="tab-panel">
+      <div class="stats-row" style="margin-bottom:14px">
+        <div class="stat-card"><div class="lbl">Показано / Всего</div><div class="val" id="ml-shown" style="font-size:18px">0 / 0</div></div>
+        <div class="stat-card"><div class="lbl">Удалений</div><div class="val" id="ml-dels" style="font-size:18px;color:#ff8a8d">0</div></div>
+        <div class="stat-card"><div class="lbl">Редактирований</div><div class="val" id="ml-edits" style="font-size:18px;color:#f0b232">0</div></div>
+        <div class="stat-card"><div class="lbl">Ghost Pings</div><div class="val" id="ml-ghost" style="font-size:18px;color:#e879f9">0</div></div>
+        <div class="stat-card"><div class="lbl">Сохранено в чате (ПК)</div><div class="val" id="ml-persisted" style="font-size:18px;color:#23a55a">0</div></div>
+      </div>
+
       <div class="panel-box">
         <h3>
-          <span>MessageLoggerEnhanced (удаления, правки, ghost-пинги)</span>
-          <div style="display:flex;gap:8px">
-            <input type="text" id="log-search" placeholder="Фильтр по тексту/автору..." oninput="renderLogs()" />
-            <button class="btn danger" onclick="clearLogs()">Очистить</button>
-          </div>
+          <span>MessageLoggerEnhanced Pro — архив удалений и правок</span>
+          <span style="font-size:11.5px;color:var(--muted);font-weight:400">Удалённые сообщения сохраняются на диск и остаются в чате Phoenix даже после перезапуска ПК</span>
         </h3>
+
+        <div class="filter-bar" style="gap:8px;margin-bottom:10px">
+          <input type="text" id="log-search" placeholder="Поиск по тексту, нику, ID..." oninput="renderLogs()" style="min-width:210px;flex:1" />
+          <select id="log-author" onchange="renderLogs()" style="min-width:160px"><option value="">👤 Все пользователи</option></select>
+          <select id="log-guild" onchange="onLogGuildChange()" style="min-width:165px"><option value="">🌐 Все серверы и ЛС</option></select>
+          <select id="log-channel" onchange="renderLogs()" style="min-width:155px"><option value=""># Все каналы</option></select>
+        </div>
+
+        <div class="filter-bar" style="gap:8px;margin-bottom:12px">
+          <select id="log-type" onchange="renderLogs()">
+            <option value="">Все типы</option>
+            <option value="delete">🗑 Только удалённые</option>
+            <option value="edit">✏️ Только изменённые</option>
+            <option value="ghost_ping">👻 Ghost Pings</option>
+            <option value="persisted">📌 Только закреплённые в чате</option>
+            <option value="attachments">📎 Только с вложениями</option>
+          </select>
+          <select id="log-time" onchange="onLogTimeChange()">
+            <option value="all">🕒 За всё время</option>
+            <option value="1h">За последний час</option>
+            <option value="24h">За последние 24 часа</option>
+            <option value="7d">За 7 дней</option>
+            <option value="30d">За 30 дней</option>
+            <option value="custom">📅 Свой период...</option>
+          </select>
+          <input type="datetime-local" id="log-from" onchange="renderLogs()" style="display:none" title="От" />
+          <input type="datetime-local" id="log-to" onchange="renderLogs()" style="display:none" title="До" />
+          <select id="log-sort" onchange="renderLogs()">
+            <option value="desc">↓ Сначала новые</option>
+            <option value="asc">↑ Сначала старые</option>
+          </select>
+          <button class="btn" onclick="resetLogFilters()">Сбросить фильтры</button>
+        </div>
+
+        <div class="filter-bar" style="gap:8px;margin-bottom:14px;padding-top:8px;border-top:1px solid var(--border)">
+          <button class="btn" onclick="dismissFiltered(false)" title="Убирает отфильтрованные удалёнки из чата Phoenix, но оставляет их здесь в архиве">🧹 Убрать отфильтрованные из чата</button>
+          <button class="btn danger" onclick="dismissFiltered(true)" title="Убирает из чата Phoenix И удаляет из архива">🗑 Удалить отфильтрованные</button>
+          <button class="btn" onclick="exportFilteredLogs('md')">⬇ Экспорт MD</button>
+          <button class="btn" onclick="exportFilteredLogs('json')">⬇ Экспорт JSON</button>
+          <button class="btn danger" style="margin-left:auto" onclick="clearLogs()">Очистить весь логгер</button>
+        </div>
+
         <div class="list" id="logs-list"></div>
       </div>
     </section>
@@ -527,26 +574,230 @@
       }).join('');
     }
 
+    let LAST_FILTERED_LOGS = [];
+
+    function onLogTimeChange() {
+      const custom = document.getElementById('log-time').value === 'custom';
+      document.getElementById('log-from').style.display = custom ? 'inline-block' : 'none';
+      document.getElementById('log-to').style.display = custom ? 'inline-block' : 'none';
+      renderLogs();
+    }
+
+    function onLogGuildChange() {
+      document.getElementById('log-channel').value = '';
+      renderLogs();
+    }
+
+    function resetLogFilters() {
+      document.getElementById('log-search').value = '';
+      document.getElementById('log-author').value = '';
+      document.getElementById('log-guild').value = '';
+      document.getElementById('log-channel').value = '';
+      document.getElementById('log-type').value = '';
+      document.getElementById('log-time').value = 'all';
+      document.getElementById('log-from').value = '';
+      document.getElementById('log-to').value = '';
+      document.getElementById('log-sort').value = 'desc';
+      onLogTimeChange();
+    }
+
+    function filterByAuthor(uid) {
+      document.getElementById('log-author').value = uid;
+      renderLogs();
+    }
+
+    function filterByGuild(gid) {
+      document.getElementById('log-guild').value = gid || '__DM__';
+      document.getElementById('log-channel').value = '';
+      renderLogs();
+    }
+
+    function populateLogSelectors(allLogs) {
+      const aSel = document.getElementById('log-author');
+      const gSel = document.getElementById('log-guild');
+      const cSel = document.getElementById('log-channel');
+      const curA = aSel.value, curG = gSel.value, curC = cSel.value;
+
+      const authors = new Map();
+      const guilds = new Map();
+      const channels = new Map();
+      let dmCount = 0;
+
+      for (const e of allLogs) {
+        const ak = e.author_id || e.author_name || 'unknown';
+        const an = e.author_name || ak;
+        authors.set(ak, { name: an, count: (authors.get(ak)?.count || 0) + 1 });
+
+        if (!e.guild_id) {
+          dmCount++;
+        } else {
+          const gn = e.guild_name || e.guild_id;
+          guilds.set(e.guild_id, { name: gn, count: (guilds.get(e.guild_id)?.count || 0) + 1 });
+        }
+
+        if (!curG || (curG === '__DM__' && !e.guild_id) || e.guild_id === curG) {
+          const cn = e.channel_name || e.channel_id;
+          channels.set(e.channel_id, { name: cn, count: (channels.get(e.channel_id)?.count || 0) + 1 });
+        }
+      }
+
+      aSel.innerHTML = '<option value="">👤 Все пользователи</option>' +
+        [...authors.entries()].sort((a,b) => b[1].count - a[1].count)
+          .map(([id, v]) => `<option value="${esc(id)}">${esc(v.name)} (${v.count})</option>`).join('');
+      aSel.value = curA;
+
+      gSel.innerHTML = '<option value="">🌐 Все серверы и ЛС</option>' +
+        (dmCount ? `<option value="__DM__">💬 Личные сообщения (${dmCount})</option>` : '') +
+        [...guilds.entries()].sort((a,b) => b[1].count - a[1].count)
+          .map(([id, v]) => `<option value="${esc(id)}">${esc(v.name)} (${v.count})</option>`).join('');
+      gSel.value = curG;
+
+      cSel.innerHTML = '<option value=""># Все каналы</option>' +
+        [...channels.entries()].sort((a,b) => b[1].count - a[1].count)
+          .map(([id, v]) => `<option value="${esc(id)}">${esc(v.name)} (${v.count})</option>`).join('');
+      cSel.value = curC;
+    }
+
     function renderLogs() {
+      const allLogs = STATE.dashboard.logged_events || [];
+      populateLogSelectors(allLogs);
+
       const q = (document.getElementById('log-search').value || '').toLowerCase();
-      const logs = (STATE.dashboard.logged_events || []).filter(e =>
-        !q || (e.author_name + ' ' + e.old_content + ' ' + (e.new_content || '') + ' ' + e.channel_name).toLowerCase().includes(q)
-      );
+      const author = document.getElementById('log-author').value;
+      const guild = document.getElementById('log-guild').value;
+      const chan = document.getElementById('log-channel').value;
+      const typ = document.getElementById('log-type').value;
+      const tRange = document.getElementById('log-time').value;
+      const sortDir = document.getElementById('log-sort').value;
+
+      const now = Date.now();
+      let minTs = 0, maxTs = Infinity;
+      if (tRange === '1h') minTs = now - 3600 * 1000;
+      else if (tRange === '24h') minTs = now - 24 * 3600 * 1000;
+      else if (tRange === '7d') minTs = now - 7 * 24 * 3600 * 1000;
+      else if (tRange === '30d') minTs = now - 30 * 24 * 3600 * 1000;
+      else if (tRange === 'custom') {
+        const fv = document.getElementById('log-from').value;
+        const tv = document.getElementById('log-to').value;
+        if (fv) minTs = new Date(fv).getTime();
+        if (tv) maxTs = new Date(tv).getTime();
+      }
+
+      const logs = allLogs.filter(e => {
+        if (author && (e.author_id || e.author_name) !== author) return false;
+        if (guild === '__DM__' && e.guild_id) return false;
+        if (guild && guild !== '__DM__' && e.guild_id !== guild) return false;
+        if (chan && e.channel_id !== chan) return false;
+        if (typ === 'delete' && e.type !== 'delete' && e.type !== 'bulk_delete' && e.type !== 'ghost_ping') return false;
+        if (typ === 'edit' && e.type !== 'edit') return false;
+        if (typ === 'ghost_ping' && e.type !== 'ghost_ping') return false;
+        if (typ === 'persisted' && !e.persisted_in_chat) return false;
+        if (typ === 'attachments' && !(e.attachments && e.attachments.length)) return false;
+        const ts = new Date(e.timestamp).getTime();
+        if (ts < minTs || ts > maxTs) return false;
+        if (q && !(e.author_name + ' ' + e.author_id + ' ' + e.old_content + ' ' + (e.new_content || '') + ' ' + e.channel_name + ' ' + (e.guild_name || '') + ' ' + e.message_id).toLowerCase().includes(q)) return false;
+        return true;
+      });
+
+      logs.sort((a, b) => {
+        const ta = new Date(a.timestamp).getTime(), tb = new Date(b.timestamp).getTime();
+        return sortDir === 'asc' ? ta - tb : tb - ta;
+      });
+      LAST_FILTERED_LOGS = logs;
+
+      // Update summary cards
+      const dels = logs.filter(e => e.type === 'delete' || e.type === 'bulk_delete' || e.type === 'ghost_ping').length;
+      const edits = logs.filter(e => e.type === 'edit').length;
+      const ghosts = logs.filter(e => e.type === 'ghost_ping').length;
+      document.getElementById('ml-shown').textContent = `${logs.length} / ${allLogs.length}`;
+      document.getElementById('ml-dels').textContent = dels;
+      document.getElementById('ml-edits').textContent = edits;
+      document.getElementById('ml-ghost').textContent = ghosts;
+      document.getElementById('ml-persisted').textContent = STATE.dashboard.stats?.persisted_deleted ?? 0;
+
       const box = document.getElementById('logs-list');
-      if (!logs.length) { box.innerHTML = '<div style="color:var(--muted);font-size:13px">Пока пусто. Как только кто-то удалит или изменит сообщение, оно появится здесь в реальном времени.</div>'; return; }
-      box.innerHTML = logs.slice(0, 120).map(e => {
-        const tm = new Date(e.timestamp).toLocaleTimeString();
-        const badge = e.type === 'ghost_ping' ? '👻 GHOST PING' : e.type === 'edit' ? '✏️ EDIT' : '🗑 DELETE';
+      if (!logs.length) {
+        box.innerHTML = '<div style="color:var(--muted);font-size:13px">Ничего не найдено по текущим фильтрам.</div>';
+        return;
+      }
+
+      box.innerHTML = logs.slice(0, 200).map(e => {
+        const tm = new Date(e.timestamp).toLocaleString();
+        const badge = e.type === 'ghost_ping' ? '👻 GHOST PING' : e.type === 'edit' ? '✏️ EDIT' : e.type === 'bulk_delete' ? '🗑 BULK DEL' : '🗑 DELETE';
+        const attsHtml = (e.attachments || []).length
+          ? `<div style="margin-top:6px;display:flex;gap:6px;flex-wrap:wrap">${e.attachments.map(a => `<a href="${esc(a.url)}" target="_blank" class="tag" style="color:#8ab4f8;text-decoration:none">📎 ${esc(a.filename)}</a>`).join('')}</div>`
+          : '';
+        const pinTag = e.persisted_in_chat ? `<span class="tag" style="background:rgba(35,165,90,0.18);color:#6be69d">📌 В чате</span>` : '';
+        const dismissBtn = e.persisted_in_chat
+          ? `<button class="btn" style="padding:3px 8px;font-size:11px" onclick="dismissOne('${esc(e.message_id)}', false)">🧹 Убрать из чата</button>`
+          : '';
         return `<div class="log-item ${esc(e.type)}">
-          <div class="log-meta">
-            <span><strong>${esc(e.author_name)}</strong> · ${esc(e.guild_name ? e.guild_name + ' / ' : '')}${esc(e.channel_name)}</span>
-            <span>${badge} · ${tm}</span>
+          <div class="log-meta" style="align-items:center;flex-wrap:wrap">
+            <span>
+              <strong style="cursor:pointer;text-decoration:underline dotted" title="Показать все сообщения этого автора" onclick="filterByAuthor('${esc(e.author_id || e.author_name)}')">${esc(e.author_name)}</strong>
+              · <span style="cursor:pointer" title="Фильтровать по серверу/ЛС" onclick="filterByGuild('${esc(e.guild_id || '')}')">${esc(e.guild_name ? e.guild_name + ' / ' : '💬 ')}${esc(e.channel_name)}</span>
+              ${pinTag}
+            </span>
+            <span style="display:flex;align-items:center;gap:6px">
+              <span>${badge} · ${tm}</span>
+              ${dismissBtn}
+              <button class="btn danger" style="padding:3px 8px;font-size:11px" onclick="dismissOne('${esc(e.message_id || e.id)}', true)">✕</button>
+            </span>
           </div>
           ${e.type === 'edit'
             ? `<div class="diff-old">${esc(e.old_content)}</div><div class="diff-new">${esc(e.new_content)}</div>`
-            : `<div>${esc(e.old_content)}</div>`}
+            : `<div style="white-space:pre-wrap;word-break:break-word">${esc(e.old_content)}</div>`}
+          ${attsHtml}
         </div>`;
       }).join('');
+    }
+
+    async function dismissOne(id, removeLogs) {
+      const r = await fetch('/api/logger/dismiss', {
+        method: 'POST', headers: {'Content-Type':'application/json'},
+        body: JSON.stringify({ ids: [id], remove_logs: removeLogs })
+      });
+      if (r.ok) {
+        toast(removeLogs ? 'Запись удалена из чата и архива' : 'Удалёнка убрана из чата Phoenix (в архиве сохранена)');
+        loadState();
+      }
+    }
+
+    async function dismissFiltered(removeLogs) {
+      if (!LAST_FILTERED_LOGS.length) { toast('Нет записей в текущем фильтре'); return; }
+      const ids = [...new Set(LAST_FILTERED_LOGS.map(e => removeLogs ? (e.message_id || e.id) : e.message_id).filter(Boolean))];
+      if (removeLogs) {
+        for (const e of LAST_FILTERED_LOGS) ids.push(e.id);
+      }
+      const r = await fetch('/api/logger/dismiss', {
+        method: 'POST', headers: {'Content-Type':'application/json'},
+        body: JSON.stringify({ ids, remove_logs: removeLogs })
+      });
+      if (r.ok) {
+        toast(removeLogs ? `Удалено записей: ${LAST_FILTERED_LOGS.length}` : 'Отфильтрованные удалёнки убраны из чата Phoenix');
+        loadState();
+      }
+    }
+
+    function exportFilteredLogs(fmt) {
+      if (!LAST_FILTERED_LOGS.length) { toast('Нечего экспортировать'); return; }
+      let content = '', mime = 'text/plain', ext = fmt;
+      if (fmt === 'json') {
+        content = JSON.stringify(LAST_FILTERED_LOGS, null, 2);
+        mime = 'application/json';
+      } else {
+        content = '# FoundPhoenix MessageLogger Export\n\n' + LAST_FILTERED_LOGS.map(e =>
+          `### [${e.type.toUpperCase()}] ${e.author_name} (${e.guild_name || 'DM'} / ${e.channel_name}) — ${new Date(e.timestamp).toLocaleString()}\n` +
+          (e.type === 'edit' ? `- Было: ~~${e.old_content}~~\n- Стало: ${e.new_content}\n` : `${e.old_content}\n`)
+        ).join('\n');
+        mime = 'text/markdown';
+      }
+      const blob = new Blob([content], { type: mime + ';charset=utf-8' });
+      const a = document.createElement('a');
+      a.href = URL.createObjectURL(blob);
+      a.download = `foundphoenix_logs_${new Date().toISOString().slice(0,10)}.${ext}`;
+      a.click();
+      URL.revokeObjectURL(a.href);
     }
 
     function renderSocial() {

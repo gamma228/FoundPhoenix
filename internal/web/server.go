@@ -65,6 +65,8 @@ func (s *Server) Start() error {
 	mux.HandleFunc("/api/actions/launch-phoenix", s.handleLaunchPhoenix)
 	mux.HandleFunc("/api/actions/clear-logs", s.handleClearLogs)
 	mux.HandleFunc("/api/actions/reset-overlay", s.handleResetOverlay)
+	mux.HandleFunc("/api/logger/dismiss", s.handleLoggerDismiss)
+	mux.HandleFunc("/api/logger/clear-channel", s.handleLoggerClearChannel)
 
 	log.Printf("[Dashboard] http://%s", s.addr)
 	go func() {
@@ -267,11 +269,56 @@ func (s *Server) handleLaunchPhoenix(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleClearLogs(w http.ResponseWriter, r *http.Request) {
+	var allIDs []string
+	s.store.WithRLock(func(st *store.Store) {
+		for id := range st.PersistedDeleted {
+			allIDs = append(allIDs, id)
+		}
+	})
+	if len(allIDs) > 0 {
+		s.engine.DismissFromChat(allIDs, true)
+	}
 	s.store.WithLock(func(st *store.Store) {
 		st.LoggedEvents = nil
+		st.PersistedDeleted = make(map[string]*store.PersistedDeletedMsg)
+		st.PersistedEdits = make(map[string]*store.PersistedEditHistory)
 	})
 	s.store.Save()
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+}
+
+func (s *Server) handleLoggerDismiss(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	var req struct {
+		IDs        []string `json:"ids"`
+		RemoveLogs bool     `json:"remove_logs"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+		return
+	}
+	n := s.engine.DismissFromChat(req.IDs, req.RemoveLogs)
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "dismissed": n})
+}
+
+func (s *Server) handleLoggerClearChannel(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	var req struct {
+		ChannelID  string `json:"channel_id"`
+		RemoveLogs bool   `json:"remove_logs"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+		return
+	}
+	n := s.engine.ClearChannelDeleted(req.ChannelID, req.RemoveLogs)
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "dismissed": n})
 }
 
 func (s *Server) handleResetOverlay(w http.ResponseWriter, r *http.Request) {

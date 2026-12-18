@@ -19,6 +19,7 @@ func setupTestEngine(t *testing.T) (*Engine, *config.Config, *store.Store) {
 	dir := t.TempDir()
 	cfg := config.Default(dir + "/cfg.json")
 	st := store.New(dir)
+	t.Cleanup(func() { st.Close() })
 	st.WithLock(func(s *store.Store) {
 		s.SelfID = "111"
 		s.SelfUsername = "tester"
@@ -148,6 +149,63 @@ func TestLocalNativeEmbedChatCommand(t *testing.T) {
 	embeds, _ := msg["embeds"].([]any)
 	if len(embeds) != 1 {
 		t.Fatalf("expected 1 rich embed in local command response, got %v", msg)
+	}
+}
+
+func TestPersistentDeletedSurvivesRestartAndDismiss(t *testing.T) {
+	dir := t.TempDir()
+	cfg := config.Default(dir + "/cfg.json")
+	st := store.New(dir)
+	t.Cleanup(func() { st.Close() })
+	st.WithLock(func(s *store.Store) { s.SelfID = "111" })
+	eng := NewEngine(cfg, st, commands.New(st, dir, nil), nil)
+
+	// 1. Receive a message and delete it (using realistic numeric Discord channel & message snowflakes)
+	createEvt := []byte(`{"op":0,"t":"MESSAGE_CREATE","s":1,"d":{"id":"200000000000000002","channel_id":"770000000000000001","guild_id":"990000000000000001","type":0,"timestamp":"2026-12-18T12:00:00Z","content":"secret deleted msg","author":{"id":"222","username":"bob","discriminator":"0"},"attachments":[],"embeds":[],"mentions":[]}}`)
+	eng.OnGatewayServerEvent(createEvt)
+	delEvt := []byte(`{"op":0,"t":"MESSAGE_DELETE","s":2,"d":{"id":"200000000000000002","channel_id":"770000000000000001","guild_id":"990000000000000001"}}`)
+	eng.OnGatewayServerEvent(delEvt)
+	st.Close()
+
+	// 2. Simulate full Discord & PC reboot by creating fresh Store & Engine from the same directory
+	st2 := store.New(dir)
+	t.Cleanup(func() { st2.Close() })
+	eng2 := NewEngine(cfg, st2, commands.New(st2, dir, nil), nil)
+
+	// Phoenix fetches GET /api/v9/channels/770000000000000001/messages after reboot (server only returns surviving messages 1 & 3)
+	serverRespBody := []byte(`[
+		{"id":"200000000000000003","channel_id":"770000000000000001","content":"after","author":{"id":"222","username":"bob"}},
+		{"id":"200000000000000001","channel_id":"770000000000000001","content":"before","author":{"id":"222","username":"bob"}}
+	]`)
+	req := httptest.NewRequest(http.MethodGet, "https://discord.com/api/v9/channels/770000000000000001/messages?limit=50", nil)
+	resp := &http.Response{StatusCode: http.StatusOK, Header: http.Header{"Content-Type": []string{"application/json"}}}
+
+	mergedBody := eng2.OnRESTResponse(req, resp, serverRespBody)
+	if mergedBody == nil {
+		t.Fatalf("expected persisted deleted message to be merged into GET /messages after restart")
+	}
+	var merged []map[string]any
+	if err := json.Unmarshal(mergedBody, &merged); err != nil {
+		t.Fatal(err)
+	}
+	if len(merged) != 3 {
+		t.Fatalf("expected 3 messages (after, deleted, before), got %d", len(merged))
+	}
+	if merged[0]["id"] != "200000000000000003" || merged[1]["id"] != "200000000000000002" || merged[2]["id"] != "200000000000000001" {
+		t.Fatalf("wrong chronological order after merge: %v, %v, %v", merged[0]["id"], merged[1]["id"], merged[2]["id"])
+	}
+
+	// 3. Dismiss the deleted message from chat (keeping archive)
+	n := eng2.DismissFromChat([]string{"200000000000000002"}, false)
+	if n != 1 {
+		t.Fatalf("expected 1 dismissed, got %d", n)
+	}
+	mergedAfterDismiss := eng2.OnRESTResponse(req, resp, serverRespBody)
+	if mergedAfterDismiss != nil {
+		t.Fatalf("dismissed deleted message should no longer be injected into chat")
+	}
+	if len(st2.LoggedEvents) != 1 || st2.LoggedEvents[0].PersistedInChat {
+		t.Fatalf("expected log record kept in archive with PersistedInChat=false, got %+v", st2.LoggedEvents)
 	}
 }
 
