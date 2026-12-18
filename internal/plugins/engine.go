@@ -509,22 +509,14 @@ func (e *Engine) OnRESTResponse(req *http.Request, resp *http.Response, body []b
 					}
 				}
 			}
+		}
+	}
 
-			// Decorate message authors with live PlatformIndicators badges (🖥️/📱/🌐)
-			if e.cfg.IsEnabled("PlatformIndicators") {
-				platMod := false
-				for _, msgMap := range msgs {
-					if e.decorateMessagePlatform(msgMap) {
-						platMod = true
-					}
-				}
-				if platMod {
-					if b, err := json.Marshal(msgs); err == nil {
-						curBody = b
-						modified = true
-					}
-				}
-			}
+	// Decorate ALL user/member/message/profile REST responses so Phoenix's user cache stays in sync!
+	if e.cfg.IsEnabled("PlatformIndicators") {
+		if dec := e.decorateRESTBody(req.URL.Path, curBody); dec != nil {
+			curBody = dec
+			modified = true
 		}
 	}
 
@@ -565,7 +557,8 @@ func (e *Engine) OnGatewayServerEvent(payload []byte) ([]byte, bool, [][]byte) {
 	switch evName {
 	case "READY":
 		e.handleReady(d)
-		if e.ingestAndDecorateReady(d) {
+		e.ingestPresencesRecursive(d)
+		if e.decorateAnyJSON(d) {
 			frame["d"] = d
 			if out, err := json.Marshal(frame); err == nil {
 				return out, false, nil
@@ -573,44 +566,28 @@ func (e *Engine) OnGatewayServerEvent(payload []byte) ([]byte, bool, [][]byte) {
 		}
 
 	case "READY_SUPPLEMENTAL":
-		e.ingestAndDecorateReady(d)
-
-	case "GUILD_CREATE":
-		e.handleGuildCreate(d)
-		if pres, ok := d["presences"].([]any); ok {
-			for _, p := range pres {
-				if pm, ok := p.(map[string]any); ok {
-					e.recordPresenceMap(pm)
-				}
-			}
-		}
-		if e.cfg.IsEnabled("PlatformIndicators") {
-			changed := false
-			if mems, ok := d["members"].([]any); ok {
-				for _, m := range mems {
-					if mm, ok := m.(map[string]any); ok && e.decorateMemberObject(mm) {
-						changed = true
-					}
-				}
-			}
-			if changed {
-				frame["d"] = d
-				if out, err := json.Marshal(frame); err == nil {
-					return out, false, nil
-				}
-			}
-		}
-
-	case "GUILD_MEMBER_LIST_UPDATE":
-		if e.decorateMemberListUpdate(d) {
+		e.ingestPresencesRecursive(d)
+		if e.decorateAnyJSON(d) {
 			frame["d"] = d
 			if out, err := json.Marshal(frame); err == nil {
 				return out, false, nil
 			}
 		}
 
-	case "GUILD_MEMBERS_CHUNK":
-		if e.decorateGuildMembersChunk(d) {
+	case "GUILD_CREATE":
+		e.handleGuildCreate(d)
+		e.ingestPresencesRecursive(d)
+		if e.decorateAnyJSON(d) {
+			frame["d"] = d
+			if out, err := json.Marshal(frame); err == nil {
+				return out, false, nil
+			}
+		}
+
+	case "GUILD_MEMBER_LIST_UPDATE", "GUILD_MEMBERS_CHUNK", "GUILD_MEMBER_UPDATE", "GUILD_MEMBER_ADD", "TYPING_START",
+		"USER_UPDATE", "RELATIONSHIP_ADD", "RELATIONSHIP_UPDATE", "CHANNEL_CREATE", "CHANNEL_UPDATE", "THREAD_LIST_SYNC":
+		e.ingestPresencesRecursive(d)
+		if e.decorateAnyJSON(d) {
 			frame["d"] = d
 			if out, err := json.Marshal(frame); err == nil {
 				return out, false, nil
@@ -628,9 +605,21 @@ func (e *Engine) OnGatewayServerEvent(payload []byte) ([]byte, bool, [][]byte) {
 
 	case "PRESENCE_UPDATE":
 		e.handlePresenceUpdate(d)
+		if e.decorateAnyJSON(d) {
+			frame["d"] = d
+			if out, err := json.Marshal(frame); err == nil {
+				return out, false, nil
+			}
+		}
 
 	case "VOICE_STATE_UPDATE":
 		e.handleVoiceStateUpdate(d)
+		if e.decorateAnyJSON(d) {
+			frame["d"] = d
+			if out, err := json.Marshal(frame); err == nil {
+				return out, false, nil
+			}
+		}
 
 	case "STREAM_CREATE", "STREAM_UPDATE":
 		e.handleStreamUpdate(d)
@@ -642,7 +631,7 @@ func (e *Engine) OnGatewayServerEvent(payload []byte) ([]byte, bool, [][]byte) {
 	case "MESSAGE_CREATE":
 		e.handleMessageCreate(d)
 		outPayload := payload
-		if e.decorateMessagePlatform(d) {
+		if e.decorateAnyJSON(d) {
 			frame["d"] = d
 			if out, err := json.Marshal(frame); err == nil {
 				outPayload = out
@@ -656,7 +645,19 @@ func (e *Engine) OnGatewayServerEvent(payload []byte) ([]byte, bool, [][]byte) {
 		return outPayload, false, nil
 
 	case "MESSAGE_UPDATE":
-		return e.handleMessageUpdate(frame, d, payload)
+		out, drop, extra := e.handleMessageUpdate(frame, d, payload)
+		if !drop && e.cfg.IsEnabled("PlatformIndicators") {
+			var uf map[string]any
+			if json.Unmarshal(out, &uf) == nil {
+				if ud, ok := uf["d"].(map[string]any); ok && e.decorateAnyJSON(ud) {
+					uf["d"] = ud
+					if mod, err := json.Marshal(uf); err == nil {
+						out = mod
+					}
+				}
+			}
+		}
+		return out, drop, extra
 
 	case "MESSAGE_DELETE":
 		return e.handleMessageDelete(frame, d, payload)

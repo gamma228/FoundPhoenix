@@ -1,6 +1,7 @@
 package plugins
 
 import (
+	"encoding/json"
 	"strings"
 	"time"
 
@@ -123,105 +124,12 @@ func (e *Engine) recordPresenceMap(p map[string]any) {
 	})
 }
 
-func (e *Engine) decorateUserObject(u map[string]any) bool {
-	if u == nil {
-		return false
+// ingestPresencesRecursive extracts any presence / merged_presences objects from a Gateway payload
+// BEFORE we decorate user/member display names so badges are immediately up-to-date.
+func (e *Engine) ingestPresencesRecursive(d map[string]any) {
+	if d == nil {
+		return
 	}
-	uid, _ := u["id"].(string)
-	badge := e.getUserPlatformBadge(uid)
-	if badge == "" {
-		return false
-	}
-	gname, _ := u["global_name"].(string)
-	uname, _ := u["username"].(string)
-	newName := appendBadgeToDisplay(gname, uname, badge)
-	if newName != "" && newName != gname {
-		u["global_name"] = newName
-		return true
-	}
-	return false
-}
-
-func (e *Engine) decorateMemberObject(mem map[string]any) bool {
-	if mem == nil {
-		return false
-	}
-	// If presence is embedded right on the member (GUILD_MEMBER_LIST_UPDATE!), record it first!
-	if pres, ok := mem["presence"].(map[string]any); ok {
-		if u, ok2 := mem["user"].(map[string]any); ok2 {
-			if _, hasU := pres["user"]; !hasU {
-				pres["user"] = u
-			}
-		}
-		e.recordPresenceMap(pres)
-	}
-
-	u, _ := mem["user"].(map[string]any)
-	uid := ""
-	uname := ""
-	gname := ""
-	if u != nil {
-		uid, _ = u["id"].(string)
-		uname, _ = u["username"].(string)
-		gname, _ = u["global_name"].(string)
-	}
-	badge := e.getUserPlatformBadge(uid)
-	if badge == "" {
-		return false
-	}
-
-	changed := false
-	nick, _ := mem["nick"].(string)
-	if nick != "" {
-		newNick := appendBadgeToDisplay(nick, "", badge)
-		if newNick != nick {
-			mem["nick"] = newNick
-			changed = true
-		}
-	} else if u != nil {
-		newG := appendBadgeToDisplay(gname, uname, badge)
-		if newG != "" && newG != gname {
-			u["global_name"] = newG
-			changed = true
-		}
-	}
-	return changed
-}
-
-func (e *Engine) decorateMessagePlatform(msg map[string]any) bool {
-	if msg == nil || !e.cfg.IsEnabled("PlatformIndicators") {
-		return false
-	}
-	author, _ := msg["author"].(map[string]any)
-	if author == nil {
-		return false
-	}
-	uid, _ := author["id"].(string)
-	badge := e.getUserPlatformBadge(uid)
-	if badge == "" {
-		return false
-	}
-
-	changed := false
-	if mem, ok := msg["member"].(map[string]any); ok && mem != nil {
-		if nick, _ := mem["nick"].(string); nick != "" {
-			newNick := appendBadgeToDisplay(nick, "", badge)
-			if newNick != nick {
-				mem["nick"] = newNick
-				changed = true
-			}
-			return changed
-		}
-	}
-	if e.decorateUserObject(author) {
-		changed = true
-	}
-	return changed
-}
-
-// ingestReadyPresences parses Discord's merged_presences (friends + guilds) in READY
-// and optionally decorates user display names in READY for DM & friend lists.
-func (e *Engine) ingestAndDecorateReady(d map[string]any) bool {
 	if mp, ok := d["merged_presences"].(map[string]any); ok {
 		if friends, ok := mp["friends"].([]any); ok {
 			for _, f := range friends {
@@ -249,70 +157,137 @@ func (e *Engine) ingestAndDecorateReady(d map[string]any) bool {
 			}
 		}
 	}
-
-	if !e.cfg.IsEnabled("PlatformIndicators") {
-		return false
-	}
-
-	changed := false
-	if users, ok := d["users"].([]any); ok {
-		for _, u := range users {
-			if um, ok := u.(map[string]any); ok && e.decorateUserObject(um) {
-				changed = true
+	// Handle GUILD_MEMBER_LIST_UPDATE embedded presences
+	if ops, ok := d["ops"].([]any); ok {
+		for _, rawOp := range ops {
+			op, _ := rawOp.(map[string]any)
+			if op == nil {
+				continue
+			}
+			if items, ok := op["items"].([]any); ok {
+				for _, it := range items {
+					if im, ok := it.(map[string]any); ok {
+						if mem, ok := im["member"].(map[string]any); ok {
+							e.recordEmbeddedMemberPresence(mem)
+						}
+					}
+				}
+			}
+			if item, ok := op["item"].(map[string]any); ok {
+				if mem, ok := item["member"].(map[string]any); ok {
+					e.recordEmbeddedMemberPresence(mem)
+				}
 			}
 		}
 	}
-	if privs, ok := d["private_channels"].([]any); ok {
-		for _, ch := range privs {
-			if cm, ok := ch.(map[string]any); ok {
-				if recs, ok := cm["recipients"].([]any); ok {
-					for _, r := range recs {
-						if rm, ok := r.(map[string]any); ok && e.decorateUserObject(rm) {
+}
+
+func (e *Engine) recordEmbeddedMemberPresence(mem map[string]any) {
+	if pres, ok := mem["presence"].(map[string]any); ok {
+		if u, ok2 := mem["user"].(map[string]any); ok2 {
+			if _, hasU := pres["user"]; !hasU {
+				pres["user"] = u
+			}
+		}
+		e.recordPresenceMap(pres)
+	}
+}
+
+// decorateAnyJSON walks ANY Gateway payload or REST JSON response and decorates every
+// Discord User object (global_name) and Guild Member object (nick) with the user's live platform badge.
+// This guarantees Phoenix's internal user/member caches NEVER overwrite decorated names back to plain text!
+func (e *Engine) decorateAnyJSON(v any) bool {
+	return e.decorateAnyJSONCtx(v, "")
+}
+
+func (e *Engine) decorateAnyJSONCtx(v any, ctxUserID string) bool {
+	if !e.cfg.IsEnabled("PlatformIndicators") || v == nil {
+		return false
+	}
+	changed := false
+	switch node := v.(type) {
+	case map[string]any:
+		// Propagate user ID from sibling author/user/user_id to member/guild_member children
+		localCtxID := ctxUserID
+		if u, ok := node["user"].(map[string]any); ok {
+			if id, ok2 := u["id"].(string); ok2 && id != "" {
+				localCtxID = id
+			}
+		} else if a, ok := node["author"].(map[string]any); ok {
+			if id, ok2 := a["id"].(string); ok2 && id != "" {
+				localCtxID = id
+			}
+		} else if uid, ok := node["user_id"].(string); ok && uid != "" {
+			localCtxID = uid
+		}
+
+		// 1. Check if this map is a Discord User object (has string "id" + string "username")
+		if id, okID := node["id"].(string); okID && id != "" {
+			if uname, okU := node["username"].(string); okU && uname != "" {
+				if badge := e.getUserPlatformBadge(id); badge != "" {
+					gname, _ := node["global_name"].(string)
+					newName := appendBadgeToDisplay(gname, uname, badge)
+					if newName != "" && newName != gname {
+						node["global_name"] = newName
+						changed = true
+					}
+				}
+			}
+		}
+
+		// 2. Check if this map is a Discord Member object (has "nick" or "roles")
+		_, hasRoles := node["roles"]
+		nickStr, hasNickKey := node["nick"].(string)
+		if hasRoles || hasNickKey {
+			uid, _ := node["user_id"].(string)
+			var uMap map[string]any
+			if u, ok := node["user"].(map[string]any); ok {
+				uMap = u
+				if uid == "" {
+					uid, _ = u["id"].(string)
+				}
+			}
+			if uid == "" {
+				uid = localCtxID
+			}
+			if uid != "" {
+				if badge := e.getUserPlatformBadge(uid); badge != "" {
+					if nickStr != "" {
+						newNick := appendBadgeToDisplay(nickStr, "", badge)
+						if newNick != nickStr {
+							node["nick"] = newNick
+							changed = true
+						}
+					} else if uMap != nil {
+						gname, _ := uMap["global_name"].(string)
+						uname, _ := uMap["username"].(string)
+						newG := appendBadgeToDisplay(gname, uname, badge)
+						if newG != "" && newG != gname {
+							uMap["global_name"] = newG
 							changed = true
 						}
 					}
 				}
 			}
 		}
-	}
-	if rels, ok := d["relationships"].([]any); ok {
-		for _, r := range rels {
-			if rm, ok := r.(map[string]any); ok {
-				if u, ok := rm["user"].(map[string]any); ok && e.decorateUserObject(u) {
-					changed = true
-				}
-			}
-		}
-	}
-	return changed
-}
 
-// decorateMemberListUpdate adds live platform icons next to every online user in Discord Phoenix's server member list!
-func (e *Engine) decorateMemberListUpdate(d map[string]any) bool {
-	if !e.cfg.IsEnabled("PlatformIndicators") {
-		return false
-	}
-	ops, ok := d["ops"].([]any)
-	if !ok {
-		return false
-	}
-	changed := false
-	for _, rawOp := range ops {
-		op, _ := rawOp.(map[string]any)
-		if op == nil {
-			continue
-		}
-		if items, ok := op["items"].([]any); ok {
-			for _, it := range items {
-				if im, ok := it.(map[string]any); ok {
-					if mem, ok := im["member"].(map[string]any); ok && e.decorateMemberObject(mem) {
-						changed = true
-					}
-				}
+		// 3. Recurse into children
+		for k, child := range node {
+			if k == "embeds" || k == "attachments" || k == "reactions" || k == "permission_overwrites" || k == "emojis" || k == "stickers" || k == "roles" {
+				continue
+			}
+			childCtx := ""
+			if k == "member" || k == "guild_member" {
+				childCtx = localCtxID
+			}
+			if e.decorateAnyJSONCtx(child, childCtx) {
+				changed = true
 			}
 		}
-		if item, ok := op["item"].(map[string]any); ok {
-			if mem, ok := item["member"].(map[string]any); ok && e.decorateMemberObject(mem) {
+
+	case []any:
+		for _, elem := range node {
+			if e.decorateAnyJSONCtx(elem, "") {
 				changed = true
 			}
 		}
@@ -320,25 +295,36 @@ func (e *Engine) decorateMemberListUpdate(d map[string]any) bool {
 	return changed
 }
 
-// decorateGuildMembersChunk handles GUILD_MEMBERS_CHUNK events.
-func (e *Engine) decorateGuildMembersChunk(d map[string]any) bool {
-	if pres, ok := d["presences"].([]any); ok {
-		for _, p := range pres {
-			if pm, ok := p.(map[string]any); ok {
-				e.recordPresenceMap(pm)
-			}
-		}
+// decorateRESTBody applies PlatformIndicators badges to REST responses that populate Phoenix's
+// user/member/profile/message/relationship caches so icons stay permanently without flickering away.
+func (e *Engine) decorateRESTBody(path string, body []byte) []byte {
+	if !e.cfg.IsEnabled("PlatformIndicators") || len(body) == 0 {
+		return nil
 	}
-	if !e.cfg.IsEnabled("PlatformIndicators") {
-		return false
+	// Only inspect user/member/message/channel/relationship/search JSON endpoints
+	lp := strings.ToLower(path)
+	if !strings.Contains(lp, "/messages") &&
+		!strings.Contains(lp, "/users/") &&
+		!strings.Contains(lp, "/members") &&
+		!strings.Contains(lp, "/relationships") &&
+		!strings.Contains(lp, "/channels") {
+		return nil
 	}
-	changed := false
-	if mems, ok := d["members"].([]any); ok {
-		for _, m := range mems {
-			if mm, ok := m.(map[string]any); ok && e.decorateMemberObject(mm) {
-				changed = true
-			}
-		}
+	// Never mutate /users/@me (own profile settings)
+	if strings.HasSuffix(lp, "/users/@me") || strings.Contains(lp, "/users/@me/settings") {
+		return nil
 	}
-	return changed
+
+	var parsed any
+	if err := json.Unmarshal(body, &parsed); err != nil {
+		return nil
+	}
+	if !e.decorateAnyJSON(parsed) {
+		return nil
+	}
+	out, err := json.Marshal(parsed)
+	if err != nil {
+		return nil
+	}
+	return out
 }

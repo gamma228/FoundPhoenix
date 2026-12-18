@@ -225,6 +225,15 @@ func TestPlatformIndicatorsBadges(t *testing.T) {
 	if drop2 || !strings.Contains(string(outMsg), "Alex 🖥️📱") {
 		t.Fatalf("expected MESSAGE_CREATE author global_name decorated with 🖥️📱, got %s", string(outMsg))
 	}
+
+	// 3. REST /users/333/profile must ALSO stay decorated so Phoenix never overwrites it back to plain "Alex"
+	profReq := httptest.NewRequest(http.MethodGet, "https://discord.com/api/v9/users/333/profile", nil)
+	profResp := &http.Response{StatusCode: http.StatusOK, Header: http.Header{"Content-Type": []string{"application/json"}}}
+	profBody := []byte(`{"user":{"id":"333","username":"alex","global_name":"Alex"},"guild_member":{"nick":"Alex","roles":[]}}`)
+	outProf := eng.OnRESTResponse(profReq, profResp, profBody)
+	if outProf == nil || !strings.Contains(string(outProf), `"global_name":"Alex 🖥️📱"`) || !strings.Contains(string(outProf), `"nick":"Alex 🖥️📱"`) {
+		t.Fatalf("expected REST profile response decorated too, got %s", string(outProf))
+	}
 }
 
 func TestFakeDeafenAndActivityToggle(t *testing.T) {
