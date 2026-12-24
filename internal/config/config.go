@@ -93,7 +93,14 @@ func Catalog() []PluginMeta {
 		{ID: "MessageLoggerEnhanced", Name: "MessageLoggerEnhanced", Category: "Messages", Description: "Логирует удалённые сообщения, историю редактирований и ghost-пинги. Может оставлять удалённые прямо в чате.", HowItWorks: "Gateway + Local DB"},
 		{ID: "SedEnhanced", Name: "SedEnhanced", Category: "Messages", Description: "Отправь s/старое/новое/g чтобы мгновенно отредактировать своё последнее сообщение.", HowItWorks: "REST Proxy"},
 		{ID: "SendTimestamps", Name: "SendTimestamps", Category: "Messages", Description: "Преобразует @in(15m), @in(2h), @at(21:30), @now в нативные таймстемпы Discord.", HowItWorks: "REST Proxy"},
-		{ID: "Translate", Name: "Translate+", Category: "Messages", Description: "Перевод сообщений через !tr en текст (исходящие) или реплаем !tr (входящие), плюс авто-перевод.", HowItWorks: "REST + Google Translate"},
+		{ID: "Translate", Name: "Translate+", Category: "Messages", Description: "Перевод сообщений через !tr en текст (исходящие) или реплаем !tr (входящие).", HowItWorks: "REST + Google Translate"},
+		{ID: "AutoTranslate", Name: "AutoTranslate (В чате)", Category: "Messages", Description: "Автоматически переводит иностранные входящие сообщения прямо под их текстом в чате Phoenix (локально).", HowItWorks: "Gateway In-Chat UI"},
+		{ID: "MessageLinkEmbeds", Name: "MessageLinkEmbeds", Category: "Messages", Description: "Показывает нативный Embed-превью с текстом и автором под ссылками на сообщения Discord прямо в чате.", HowItWorks: "Gateway In-Chat UI"},
+		{ID: "ZipPreviewAuto", Name: "ZipPreview (В чате)", Category: "Media", Description: "Автоматически прикрепляет список файлов внутри .zip вложений прямо под сообщением в чате.", HowItWorks: "Gateway In-Chat UI"},
+		{ID: "BetterInvites", Name: "BetterInvites", Category: "Discovery", Description: "Показывает срок истечения, пригласившего и онлайн/участников прямо под ссылками-инвайтами в чате.", HowItWorks: "Gateway In-Chat UI"},
+		{ID: "MessageLatency", Name: "MessageLatency", Category: "Messages", Description: "Добавляет пометку ⏱ задержки доставки прямо в сообщение, если оно шло дольше 2.5 сек.", HowItWorks: "Gateway In-Chat UI"},
+		{ID: "ProfileEnhancer", Name: "ProfileEnhancer (Bio Card)", Category: "Social", Description: "Встраивает прямо в карточку профиля юзера в Phoenix: VoiceStats, Streaks, GitHubRepos, дату знакомства и ShowTimeoutDuration.", HowItWorks: "REST Profile UI"},
+		{ID: "ShowRolesInChat", Name: "ShowRolesInChat", Category: "Discovery", Description: "Показывает тег высшей роли [Role] прямо рядом с никами участников на серверах.", HowItWorks: "Gateway + REST UI"},
 		{ID: "FixImagesQuality", Name: "FixImagesQuality", Category: "Media", Description: "Подменяет сжатые превью media.discordapp.net на оригинальное качество.", HowItWorks: "REST + Gateway"},
 		{ID: "SearchFix", Name: "SearchFix", Category: "Utility", Description: "Автоматически повторяет запросы поиска при временных ошибках 202/5xx.", HowItWorks: "REST Proxy"},
 		{ID: "RelationshipNotifier", Name: "RelationshipNotifier", Category: "Social", Description: "Показывает Windows-уведомление, когда тебя удалили из друзей, группы или сервера.", HowItWorks: "Gateway + Toast"},
@@ -207,7 +214,12 @@ func Load(path string) (*Config, error) {
 	}
 	for _, p := range Catalog() {
 		if _, ok := cfg.Plugins[p.ID]; !ok {
-			cfg.Plugins[p.ID] = (p.ID == "OverlayButtons")
+			switch p.ID {
+			case "OverlayButtons", "AutoTranslate", "MessageLinkEmbeds", "ZipPreviewAuto", "BetterInvites", "MessageLatency", "ProfileEnhancer", "ShowRolesInChat":
+				cfg.Plugins[p.ID] = true
+			default:
+				cfg.Plugins[p.ID] = false
+			}
 		}
 	}
 	if cfg.CommandPrefix == "" {

@@ -171,6 +171,16 @@ func main() {
 			},
 		},
 		{
+			ID: "AutoTranslate", Title: "AutoTranslate (В чате)", Subtitle: "Автоперевод иностранных сообщений прямо в чате",
+			ActiveColor: winapi.ColorBlurple, IsToggle: true,
+			IsActive: func() bool { return cfg.IsEnabled("AutoTranslate") },
+			OnTrigger: func() {
+				nv, _ := cfg.TogglePlugin("AutoTranslate")
+				notify("AutoTranslate", fmt.Sprintf("Автоперевод в чате: %v", nv))
+				refreshUI()
+			},
+		},
+		{
 			ID: "ClearURLs", Title: "ClearURLs", Subtitle: "Автоочистка UTM/трекеров из ссылок",
 			ActiveColor: winapi.ColorGreen, IsToggle: true,
 			IsActive: func() bool { return cfg.IsEnabled("ClearURLs") },

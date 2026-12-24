@@ -30,26 +30,85 @@ func formatClientStatusBadge(cs map[string]string) string {
 	return sb.String()
 }
 
-func (e *Engine) getUserPlatformBadge(userID string) string {
+func (e *Engine) getUserStatusBadges(userID string) string {
 	if userID == "" {
+		return ""
+	}
+	wantPlat := e.cfg.IsEnabled("PlatformIndicators")
+	wantVoice := e.cfg.IsEnabled("UserVoiceShow")
+	if !wantPlat && !wantVoice {
 		return ""
 	}
 	var selfID string
 	var cs map[string]string
+	var inVoice, streaming bool
 	e.store.WithRLock(func(st *store.Store) {
 		selfID = st.SelfID
-		if p, ok := st.Presences[userID]; ok && p.Status != "offline" && p.Status != "" {
-			cs = p.ClientStatus
+		if wantPlat {
+			if p, ok := st.Presences[userID]; ok && p.Status != "offline" && p.Status != "" {
+				cs = p.ClientStatus
+			}
+		}
+		if wantVoice {
+			if vs, ok := st.VoiceStates[userID]; ok && vs.ChannelID != "" {
+				inVoice = true
+				streaming = vs.SelfStream
+			}
 		}
 	})
 	if userID == selfID {
 		return ""
 	}
-	return formatClientStatusBadge(cs)
+	var sb strings.Builder
+	if wantPlat {
+		sb.WriteString(formatClientStatusBadge(cs))
+	}
+	if inVoice {
+		if streaming {
+			sb.WriteString("📺")
+		} else {
+			sb.WriteString("🔊")
+		}
+	}
+	return sb.String()
+}
+
+func (e *Engine) getHighestRoleTag(guildID string, roleIDs []any) string {
+	if !e.cfg.IsEnabled("ShowRolesInChat") || guildID == "" || len(roleIDs) == 0 {
+		return ""
+	}
+	var bestName string
+	bestPos := -1
+	e.store.WithRLock(func(st *store.Store) {
+		g, ok := st.Guilds[guildID]
+		if !ok || len(g.Roles) == 0 {
+			return
+		}
+		for _, r := range roleIDs {
+			rid, _ := r.(string)
+			if rid == "" || rid == guildID {
+				continue
+			}
+			if ri, exists := g.Roles[rid]; exists && ri.Name != "" && ri.Name != "@everyone" {
+				if ri.Position > bestPos {
+					bestPos = ri.Position
+					bestName = ri.Name
+				}
+			}
+		}
+	})
+	if bestName == "" {
+		return ""
+	}
+	runes := []rune(strings.TrimSpace(bestName))
+	if len(runes) > 14 {
+		bestName = string(runes[:13]) + "…"
+	}
+	return "[" + bestName + "]"
 }
 
 func stripTrailingBadges(s string) string {
-	suffixes := []string{"🖥️", "📱", "🌐", "🎮", " "}
+	suffixes := []string{"🖥️", "📱", "🌐", "🎮", "🔊", "📺", " "}
 	for {
 		changed := false
 		for _, suf := range suffixes {
@@ -58,14 +117,24 @@ func stripTrailingBadges(s string) string {
 				changed = true
 			}
 		}
+		// Strip previously appended " [Role]" tag if present at end
+		if strings.HasSuffix(s, "]") {
+			if idx := strings.LastIndex(s, " ["); idx > 0 {
+				tag := s[idx+2 : len(s)-1]
+				if len([]rune(tag)) <= 15 && !strings.Contains(tag, "[") {
+					s = s[:idx]
+					changed = true
+				}
+			}
+		}
 		if !changed {
 			return s
 		}
 	}
 }
 
-func appendBadgeToDisplay(cur, fallback, badge string) string {
-	if badge == "" {
+func appendDecorations(cur, fallback, roleTag, badge string) string {
+	if roleTag == "" && badge == "" {
 		return cur
 	}
 	base := cur
@@ -76,7 +145,15 @@ func appendBadgeToDisplay(cur, fallback, badge string) string {
 		return cur
 	}
 	base = stripTrailingBadges(base)
-	return base + " " + badge
+	var parts []string
+	parts = append(parts, base)
+	if roleTag != "" {
+		parts = append(parts, roleTag)
+	}
+	if badge != "" {
+		parts = append(parts, badge)
+	}
+	return strings.Join(parts, " ")
 }
 
 func (e *Engine) recordPresenceMap(p map[string]any) {
@@ -124,8 +201,6 @@ func (e *Engine) recordPresenceMap(p map[string]any) {
 	})
 }
 
-// ingestPresencesRecursive extracts any presence / merged_presences objects from a Gateway payload
-// BEFORE we decorate user/member display names so badges are immediately up-to-date.
 func (e *Engine) ingestPresencesRecursive(d map[string]any) {
 	if d == nil {
 		return
@@ -157,7 +232,6 @@ func (e *Engine) ingestPresencesRecursive(d map[string]any) {
 			}
 		}
 	}
-	// Handle GUILD_MEMBER_LIST_UPDATE embedded presences
 	if ops, ok := d["ops"].([]any); ok {
 		for _, rawOp := range ops {
 			op, _ := rawOp.(map[string]any)
@@ -194,39 +268,42 @@ func (e *Engine) recordEmbeddedMemberPresence(mem map[string]any) {
 }
 
 // decorateAnyJSON walks ANY Gateway payload or REST JSON response and decorates every
-// Discord User object (global_name) and Guild Member object (nick) with the user's live platform badge.
-// This guarantees Phoenix's internal user/member caches NEVER overwrite decorated names back to plain text!
+// Discord User object (global_name) and Guild Member object (nick) with live PlatformIndicators,
+// UserVoiceShow (🔊/📺), and ShowRolesInChat ([Role]) badges!
 func (e *Engine) decorateAnyJSON(v any) bool {
-	return e.decorateAnyJSONCtx(v, "")
+	return e.decorateAnyJSONCtx(v, "", "")
 }
 
-func (e *Engine) decorateAnyJSONCtx(v any, ctxUserID string) bool {
-	if !e.cfg.IsEnabled("PlatformIndicators") || v == nil {
+func (e *Engine) decorateAnyJSONCtx(v any, ctxUserID, ctxGuildID string) bool {
+	if (!e.cfg.IsEnabled("PlatformIndicators") && !e.cfg.IsEnabled("UserVoiceShow") && !e.cfg.IsEnabled("ShowRolesInChat")) || v == nil {
 		return false
 	}
 	changed := false
 	switch node := v.(type) {
 	case map[string]any:
-		// Propagate user ID from sibling author/user/user_id to member/guild_member children
-		localCtxID := ctxUserID
+		localCtxUID := ctxUserID
+		localCtxGID := ctxGuildID
+		if gid, ok := node["guild_id"].(string); ok && gid != "" {
+			localCtxGID = gid
+		}
 		if u, ok := node["user"].(map[string]any); ok {
 			if id, ok2 := u["id"].(string); ok2 && id != "" {
-				localCtxID = id
+				localCtxUID = id
 			}
 		} else if a, ok := node["author"].(map[string]any); ok {
 			if id, ok2 := a["id"].(string); ok2 && id != "" {
-				localCtxID = id
+				localCtxUID = id
 			}
 		} else if uid, ok := node["user_id"].(string); ok && uid != "" {
-			localCtxID = uid
+			localCtxUID = uid
 		}
 
-		// 1. Check if this map is a Discord User object (has string "id" + string "username")
+		// 1. Discord User object
 		if id, okID := node["id"].(string); okID && id != "" {
 			if uname, okU := node["username"].(string); okU && uname != "" {
-				if badge := e.getUserPlatformBadge(id); badge != "" {
+				if badge := e.getUserStatusBadges(id); badge != "" {
 					gname, _ := node["global_name"].(string)
-					newName := appendBadgeToDisplay(gname, uname, badge)
+					newName := appendDecorations(gname, uname, "", badge)
 					if newName != "" && newName != gname {
 						node["global_name"] = newName
 						changed = true
@@ -235,8 +312,8 @@ func (e *Engine) decorateAnyJSONCtx(v any, ctxUserID string) bool {
 			}
 		}
 
-		// 2. Check if this map is a Discord Member object (has "nick" or "roles")
-		_, hasRoles := node["roles"]
+		// 2. Discord Member object (guild_member / member)
+		roleIDs, hasRoles := node["roles"].([]any)
 		nickStr, hasNickKey := node["nick"].(string)
 		if hasRoles || hasNickKey {
 			uid, _ := node["user_id"].(string)
@@ -248,20 +325,42 @@ func (e *Engine) decorateAnyJSONCtx(v any, ctxUserID string) bool {
 				}
 			}
 			if uid == "" {
-				uid = localCtxID
+				uid = localCtxUID
 			}
-			if uid != "" {
-				if badge := e.getUserPlatformBadge(uid); badge != "" {
+			var selfID string
+			e.store.WithRLock(func(st *store.Store) { selfID = st.SelfID })
+			if uid != "" && uid != selfID {
+				badge := e.getUserStatusBadges(uid)
+				roleTag := e.getHighestRoleTag(localCtxGID, roleIDs)
+				if badge != "" || roleTag != "" {
 					if nickStr != "" {
-						newNick := appendBadgeToDisplay(nickStr, "", badge)
+						newNick := appendDecorations(nickStr, "", roleTag, badge)
 						if newNick != nickStr {
 							node["nick"] = newNick
 							changed = true
 						}
-					} else if uMap != nil {
+					} else if roleTag != "" {
+						// When user has no custom server nick, display highest role right next to their display name!
+						var baseName string
+						if uMap != nil {
+							baseName, _ = uMap["global_name"].(string)
+							if baseName == "" {
+								baseName, _ = uMap["username"].(string)
+							}
+						} else {
+							baseName = e.store.ResolveUserName(uid)
+							if idx := strings.Index(baseName, " (@"); idx > 0 {
+								baseName = baseName[:idx]
+							}
+						}
+						if baseName != "" && baseName != uid {
+							node["nick"] = appendDecorations(baseName, "", roleTag, badge)
+							changed = true
+						}
+					} else if uMap != nil && badge != "" {
 						gname, _ := uMap["global_name"].(string)
 						uname, _ := uMap["username"].(string)
-						newG := appendBadgeToDisplay(gname, uname, badge)
+						newG := appendDecorations(gname, uname, "", badge)
 						if newG != "" && newG != gname {
 							uMap["global_name"] = newG
 							changed = true
@@ -276,18 +375,18 @@ func (e *Engine) decorateAnyJSONCtx(v any, ctxUserID string) bool {
 			if k == "embeds" || k == "attachments" || k == "reactions" || k == "permission_overwrites" || k == "emojis" || k == "stickers" || k == "roles" {
 				continue
 			}
-			childCtx := ""
+			childUID := ""
 			if k == "member" || k == "guild_member" {
-				childCtx = localCtxID
+				childUID = localCtxUID
 			}
-			if e.decorateAnyJSONCtx(child, childCtx) {
+			if e.decorateAnyJSONCtx(child, childUID, localCtxGID) {
 				changed = true
 			}
 		}
 
 	case []any:
 		for _, elem := range node {
-			if e.decorateAnyJSONCtx(elem, "") {
+			if e.decorateAnyJSONCtx(elem, "", ctxGuildID) {
 				changed = true
 			}
 		}
@@ -295,13 +394,10 @@ func (e *Engine) decorateAnyJSONCtx(v any, ctxUserID string) bool {
 	return changed
 }
 
-// decorateRESTBody applies PlatformIndicators badges to REST responses that populate Phoenix's
-// user/member/profile/message/relationship caches so icons stay permanently without flickering away.
 func (e *Engine) decorateRESTBody(path string, body []byte) []byte {
-	if !e.cfg.IsEnabled("PlatformIndicators") || len(body) == 0 {
+	if (!e.cfg.IsEnabled("PlatformIndicators") && !e.cfg.IsEnabled("UserVoiceShow") && !e.cfg.IsEnabled("ShowRolesInChat")) || len(body) == 0 {
 		return nil
 	}
-	// Only inspect user/member/message/channel/relationship/search JSON endpoints
 	lp := strings.ToLower(path)
 	if !strings.Contains(lp, "/messages") &&
 		!strings.Contains(lp, "/users/") &&
@@ -310,7 +406,6 @@ func (e *Engine) decorateRESTBody(path string, body []byte) []byte {
 		!strings.Contains(lp, "/channels") {
 		return nil
 	}
-	// Never mutate /users/@me (own profile settings)
 	if strings.HasSuffix(lp, "/users/@me") || strings.Contains(lp, "/users/@me/settings") {
 		return nil
 	}

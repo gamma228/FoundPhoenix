@@ -3,6 +3,7 @@ package plugins
 import (
 	"bytes"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -326,5 +327,78 @@ func TestAuditFixesPartialGuildsReadyUsersAndReconnectRace(t *testing.T) {
 	eng.OnGatewayServerEvent([]byte(`{"op":0,"t":"STREAM_DELETE","s":3,"d":{"stream_key":"guild:g1:c1:999"}}`))
 	if len(st.GetStats()["stream_viewers"].([]string)) != 1 {
 		t.Fatalf("other user's STREAM_DELETE wiped our stream viewers!")
+	}
+}
+
+func TestNativeInGUIEnhancers(t *testing.T) {
+	eng, _, st := setupTestEngine(t)
+
+	// Setup guild with roles, voice state, voice stats, streak, remembered user
+	eng.handleGuildCreate(map[string]any{
+		"id": "500001", "name": "TestGuild",
+		"channels": []any{map[string]any{"id": "600001", "name": "general", "type": float64(0)}},
+		"roles": []any{
+			map[string]any{"id": "r1", "name": "Member", "position": float64(1)},
+			map[string]any{"id": "r2", "name": "Admin", "position": float64(10)},
+		},
+	})
+	st.RememberUser("777", "mira", "Mira", "av1", "TestGuild")
+	st.RecordDMStreak("dm777", "777", "Mira")
+	st.WithLock(func(s *store.Store) {
+		s.VoiceStats["777"] = &store.VoiceStatRecord{UserID: "777", Username: "Mira", TotalSeconds: 3720, Sessions: 4}
+		s.VoiceStates["777"] = &store.VoiceStateInfo{UserID: "777", GuildID: "500001", GuildName: "TestGuild", ChannelID: "vc50", ChannelName: "Lounge", SelfStream: true}
+		s.Presences["777"] = &store.PresenceInfo{UserID: "777", Status: "online", ClientStatus: map[string]string{"desktop": "online"}}
+	})
+
+	// 1. ShowRolesInChat + UserVoiceShow (📺) + PlatformIndicators (🖥️) on MESSAGE_CREATE
+	// Plus MessageLatency (snowflake 5 seconds in the past) + MessageLinkEmbeds!
+	st.CacheMessage(&store.CachedMessage{ID: "900001", ChannelID: "600001", GuildID: "500001", AuthorID: "777", AuthorName: "Mira", Content: "quoted original text"})
+	oldSnowflake := ((time.Now().UnixMilli() - 5000 - 1420070400000) << 22)
+	msgEvt := []byte(fmt.Sprintf(
+		`{"op":0,"t":"MESSAGE_CREATE","s":20,"d":{"id":"%d","channel_id":"600001","guild_id":"500001","content":"смотри https://discord.com/channels/500001/600001/900001","author":{"id":"777","username":"mira","global_name":"Mira"},"member":{"nick":null,"roles":["r1","r2"]}}}`,
+		oldSnowflake,
+	))
+	outMsg, drop, _ := eng.OnGatewayServerEvent(msgEvt)
+	if drop {
+		t.Fatalf("unexpected drop")
+	}
+	var mf map[string]any
+	if err := json.Unmarshal(outMsg, &mf); err != nil {
+		t.Fatal(err)
+	}
+	md := mf["d"].(map[string]any)
+	mem := md["member"].(map[string]any)
+	if nick, _ := mem["nick"].(string); !strings.Contains(nick, "[Admin]") || !strings.Contains(nick, "🖥️📺") {
+		t.Fatalf("expected ShowRolesInChat + Platform + Stream badge on nick, got %q", nick)
+	}
+	if !strings.Contains(md["content"].(string), "⏱ Доставлено за") {
+		t.Fatalf("expected MessageLatency subtext, got %q", md["content"])
+	}
+	embeds, _ := md["embeds"].([]any)
+	if len(embeds) == 0 {
+		t.Fatalf("expected MessageLinkEmbeds embed attached")
+	}
+
+	// 2. ProfileEnhancer on GET /users/777/profile (VoiceStats + Streaks + ShowTimeoutDuration + Live VC + IRememberYou)
+	futureMute := time.Now().Add(20 * time.Minute).UTC().Format(time.RFC3339)
+	profBody := []byte(fmt.Sprintf(
+		`{"user":{"id":"777","username":"mira","global_name":"Mira"},"user_profile":{"bio":"Hello!"},"guild_member":{"nick":null,"roles":["r2"],"communication_disabled_until":"%s"}}`,
+		futureMute,
+	))
+	req := httptest.NewRequest(http.MethodGet, "https://discord.com/api/v9/users/777/profile", nil)
+	resp := &http.Response{StatusCode: http.StatusOK, Header: http.Header{"Content-Type": []string{"application/json"}}}
+	outProf := eng.OnRESTResponse(req, resp, profBody)
+	if outProf == nil {
+		t.Fatalf("expected enhanced profile response")
+	}
+	var pf map[string]any
+	if err := json.Unmarshal(outProf, &pf); err != nil {
+		t.Fatal(err)
+	}
+	bio := pf["user_profile"].(map[string]any)["bio"].(string)
+	for _, want := range []string{"FoundPhoenix", "В войсе вместе", "1ч 2м", "Серия в ЛС", "Мут истекает", "Сейчас в войсе"} {
+		if !strings.Contains(bio, want) {
+			t.Fatalf("ProfileEnhancer bio missing %q; full bio:\n%s", want, bio)
+		}
 	}
 }

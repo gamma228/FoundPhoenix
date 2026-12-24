@@ -37,18 +37,20 @@ type Engine struct {
 	lastPresMu sync.Mutex
 	lastPres   map[string]any
 
-	hydrateMu    sync.Mutex
-	hydrating    bool
-	streamMu     sync.Mutex
-	lastViewers  map[string]bool
+	hydrateMu   sync.Mutex
+	hydrating   bool
+	streamMu    sync.Mutex
+	lastViewers map[string]bool
+	guiCache    *guiCache
 }
 
 func NewEngine(cfg *config.Config, st *store.Store, cmds *commands.Handler, notify func(title, body string)) *Engine {
 	e := &Engine{
-		cfg:    cfg,
-		store:  st,
-		cmds:   cmds,
-		notify: notify,
+		cfg:      cfg,
+		store:    st,
+		cmds:     cmds,
+		notify:   notify,
+		guiCache: newGUICache(),
 	}
 	go e.voiceStatsTicker()
 	return e
@@ -525,12 +527,18 @@ func (e *Engine) OnRESTResponse(req *http.Request, resp *http.Response, body []b
 		}
 	}
 
-	// Decorate ALL user/member/message/profile REST responses so Phoenix's user cache stays in sync!
-	if e.cfg.IsEnabled("PlatformIndicators") {
-		if dec := e.decorateRESTBody(req.URL.Path, curBody); dec != nil {
-			curBody = dec
+	// ProfileEnhancer: inject VoiceStats, Streaks, GitHubRepos, IRememberYou, ShowTimeoutDuration into user profiles!
+	if e.cfg.IsEnabled("ProfileEnhancer") && strings.Contains(strings.ToLower(req.URL.Path), "/profile") {
+		if enh := e.enhanceUserProfileREST(req.URL.Path, curBody); enh != nil {
+			curBody = enh
 			modified = true
 		}
+	}
+
+	// Decorate ALL user/member/message/profile REST responses so Phoenix's user cache stays in sync!
+	if dec := e.decorateRESTBody(req.URL.Path, curBody); dec != nil {
+		curBody = dec
+		modified = true
 	}
 
 	if e.cfg.IsEnabled("FixImagesQuality") && bytes.Contains(curBody, []byte("media.discordapp.net")) {
@@ -646,9 +654,13 @@ func (e *Engine) OnGatewayServerEvent(payload []byte) ([]byte, bool, [][]byte) {
 		e.handleStreamDelete(d)
 
 	case "MESSAGE_CREATE":
-		e.handleMessageCreate(d)
+		cached := e.handleMessageCreate(d)
 		outPayload := payload
+		msgChanged := e.enhanceIncomingMessage(d, cached)
 		if e.decorateAnyJSON(d) {
+			msgChanged = true
+		}
+		if msgChanged {
 			frame["d"] = d
 			if out, err := json.Marshal(frame); err == nil {
 				outPayload = out
@@ -1020,15 +1032,48 @@ func (e *Engine) handleGuildCreate(d map[string]any) {
 		}
 	}
 
-	// Merge into existing GuildInfo so data_mode:"partial" NEVER wipes previously hydrated name/channels!
+	parsedRoles := make(map[string]store.RoleInfo)
+	collectRoles := func(raw any) {
+		arr, ok := raw.([]any)
+		if !ok {
+			return
+		}
+		for _, r := range arr {
+			rm, _ := r.(map[string]any)
+			if rm == nil {
+				continue
+			}
+			rid, _ := rm["id"].(string)
+			rname, _ := rm["name"].(string)
+			rpos, _ := rm["position"].(float64)
+			rcol, _ := rm["color"].(float64)
+			if rid != "" && rname != "" {
+				parsedRoles[rid] = store.RoleInfo{
+					ID:       rid,
+					Name:     rname,
+					Position: int(rpos),
+					Color:    int(rcol),
+				}
+			}
+		}
+	}
+	collectRoles(d["roles"])
+	if pu, ok := d["partial_updates"].(map[string]any); ok {
+		collectRoles(pu["roles"])
+	}
+
+	// Merge into existing GuildInfo so data_mode:"partial" NEVER wipes previously hydrated name/channels/roles!
 	e.store.WithLock(func(st *store.Store) {
 		g, exists := st.Guilds[gid]
 		if !exists {
-			g = &store.GuildInfo{ID: gid, Channels: make(map[string]store.ChannelInfo)}
+			g = &store.GuildInfo{ID: gid, Channels: make(map[string]store.ChannelInfo), Roles: make(map[string]store.RoleInfo)}
 			st.Guilds[gid] = g
 		}
 		if g.Channels == nil {
 			g.Channels = make(map[string]store.ChannelInfo)
+		}
+		if g.Roles == nil {
+			g.Roles = make(map[string]store.RoleInfo)
 		}
 		if name != "" {
 			g.Name = name
@@ -1050,6 +1095,9 @@ func (e *Engine) handleGuildCreate(d map[string]any) {
 		}
 		for cid, ci := range parsedChans {
 			g.Channels[cid] = ci
+		}
+		for rid, ri := range parsedRoles {
+			g.Roles[rid] = ri
 		}
 	})
 	e.store.MarkDirty()
@@ -1084,7 +1132,7 @@ func (e *Engine) hydrateMissingGuilds() {
 	var missing []string
 	e.store.WithRLock(func(st *store.Store) {
 		for gid, g := range st.Guilds {
-			if g.Name == "" || len(g.Channels) == 0 {
+			if g.Name == "" || len(g.Channels) == 0 || len(g.Roles) == 0 {
 				missing = append(missing, gid)
 			}
 		}
@@ -1439,10 +1487,10 @@ func (e *Engine) handleStreamDelete(d map[string]any) {
 	e.store.Broadcast("stream_viewers", []string{})
 }
 
-func (e *Engine) handleMessageCreate(d map[string]any) {
+func (e *Engine) handleMessageCreate(d map[string]any) *store.CachedMessage {
 	msg := e.cacheMessageMap(d)
 	if msg == nil {
-		return
+		return nil
 	}
 
 	e.store.WithLock(func(st *store.Store) {
@@ -1490,6 +1538,7 @@ func (e *Engine) handleMessageCreate(d map[string]any) {
 			}
 		}
 	}
+	return msg
 }
 
 // handleMessageUpdate logs edit history AND injects Equicord-style inline old content into Phoenix chat!

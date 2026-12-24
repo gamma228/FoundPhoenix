@@ -182,6 +182,12 @@ func (h *Handler) ReadAllNotifications() (int, error) {
 
 // TranslateText translates text via Google Translate's public gtx endpoint (no API key required).
 func (h *Handler) TranslateText(text, targetLang string) (string, error) {
+	res, _, err := h.TranslateWithDetect(text, targetLang)
+	return res, err
+}
+
+// TranslateWithDetect returns (translatedText, detectedSourceLang, error) with a tight timeout for real-time chat.
+func (h *Handler) TranslateWithDetect(text, targetLang string) (string, string, error) {
 	if targetLang == "" {
 		targetLang = "ru"
 	}
@@ -190,22 +196,26 @@ func (h *Handler) TranslateText(text, targetLang string) (string, error) {
 		url.QueryEscape(targetLang),
 		url.QueryEscape(text),
 	)
-	resp, err := h.httpClient.Get(u)
+	cli := &http.Client{
+		Timeout:   2200 * time.Millisecond,
+		Transport: h.httpClient.Transport,
+	}
+	resp, err := cli.Get(u)
 	if err != nil {
-		return "", err
+		return "", "", err
 	}
 	defer resp.Body.Close()
 	raw, err := io.ReadAll(resp.Body)
 	if err != nil {
-		return "", err
+		return "", "", err
 	}
 	var parsed []any
 	if err := json.Unmarshal(raw, &parsed); err != nil || len(parsed) == 0 {
-		return "", fmt.Errorf("translate parse error")
+		return "", "", fmt.Errorf("translate parse error")
 	}
 	chunks, ok := parsed[0].([]any)
 	if !ok {
-		return "", fmt.Errorf("unexpected translate response")
+		return "", "", fmt.Errorf("unexpected translate response")
 	}
 	var sb strings.Builder
 	for _, c := range chunks {
@@ -216,7 +226,11 @@ func (h *Handler) TranslateText(text, targetLang string) (string, error) {
 			}
 		}
 	}
-	return sb.String(), nil
+	srcLang := ""
+	if len(parsed) > 2 {
+		srcLang, _ = parsed[2].(string)
+	}
+	return sb.String(), srcLang, nil
 }
 
 // DownloadAttachments downloads all attachments (images, videos, voice messages) from a cached message.

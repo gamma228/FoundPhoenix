@@ -121,6 +121,13 @@ type ChannelInfo struct {
 	PermissionOverwrites int    `json:"permission_overwrites"`
 }
 
+type RoleInfo struct {
+	ID       string `json:"id"`
+	Name     string `json:"name"`
+	Position int    `json:"position"`
+	Color    int    `json:"color"`
+}
+
 type GuildInfo struct {
 	ID          string                 `json:"id"`
 	Name        string                 `json:"name"`
@@ -130,6 +137,7 @@ type GuildInfo struct {
 	BoostTier   int                    `json:"boost_tier"`
 	BoostCount  int                    `json:"boost_count"`
 	Channels    map[string]ChannelInfo `json:"channels"`
+	Roles       map[string]RoleInfo    `json:"roles,omitempty"`
 }
 
 type PresenceInfo struct {
