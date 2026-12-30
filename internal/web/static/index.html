@@ -241,6 +241,7 @@
     <div class="sidebar-footer">
       <div class="status-pill"><span class="dot" id="dot-gw"></span><span id="txt-gw">Gateway: ожидание</span></div>
       <div class="status-pill"><span class="dot" id="dot-ca"></span><span id="txt-ca">Root CA: проверка...</span></div>
+      <div class="status-pill" id="pill-pac" style="display:none"><span class="dot ok" id="dot-pac"></span><span id="txt-pac">PAC: цепочка активна</span></div>
       <button class="btn primary" onclick="launchPhoenix(true)">Перезапустить Phoenix</button>
       <button class="btn blurple" onclick="readAll()">Прочитать всё (ReadAll)</button>
     </div>
@@ -253,7 +254,7 @@
     </div>
 
     <div id="gw-banner" class="banner" style="display:none">
-      <div>⚠️ <strong>Phoenix работает без подключения к Gateway прокси</strong> (часто бывает после сна ПК или переключения VPN) — плагины <code>FakeDeafen</code>, <code>MessageLogger</code>, <code>WhosWatching</code> ждут реконнекта.</div>
+      <div id="gw-banner-text">⚠️ <strong>Phoenix работает без подключения к Gateway прокси</strong> (часто бывает после сна ПК или переключения VPN) — плагины <code>FakeDeafen</code>, <code>MessageLogger</code>, <code>WhosWatching</code> ждут реконнекта.</div>
       <button class="btn primary" onclick="launchPhoenix(true)">Перезапустить Phoenix</button>
     </div>
 
@@ -533,7 +534,27 @@
       document.getElementById('dot-ca').className = 'dot ' + (STATE.ca_installed ? 'ok' : '');
       document.getElementById('txt-ca').textContent = STATE.ca_installed ? 'Root CA: установлен' : 'Root CA: не установлен';
       document.getElementById('ca-banner').style.display = STATE.ca_installed ? 'none' : 'flex';
-      document.getElementById('gw-banner').style.display = (STATE.ca_installed && STATE.phoenix_running && !st.gateway_connected) ? 'flex' : 'none';
+      const sp = STATE.sysproxy || {};
+      const pillPac = document.getElementById('pill-pac');
+      if (sp.active) {
+        pillPac.style.display = 'flex';
+        document.getElementById('dot-pac').className = 'dot ok';
+        document.getElementById('txt-pac').textContent = sp.original_pac ? 'PAC: VPN/Nebula + FoundPhoenix' : 'PAC: FoundPhoenix активен';
+      } else if (sp.conflict) {
+        pillPac.style.display = 'flex';
+        document.getElementById('dot-pac').className = 'dot';
+        document.getElementById('txt-pac').textContent = 'PAC: конфликт системного прокси';
+      } else {
+        pillPac.style.display = 'none';
+      }
+      const gwBanner = document.getElementById('gw-banner');
+      const gwText = document.getElementById('gw-banner-text');
+      if (sp.conflict && !st.gateway_connected) {
+        gwText.innerHTML = '⚠️ <strong>' + esc(sp.conflict_reason) + '</strong> — нажми «Перезапустить Phoenix», чтобы FoundPhoenix автоматически объединил системный PAC с прокси (Nebula/VPN продолжит работать для остальных сайтов).';
+      } else {
+        gwText.innerHTML = '⚠️ <strong>Phoenix работает без подключения к Gateway прокси</strong> (часто бывает после сна ПК или переключения VPN) — плагины <code>FakeDeafen</code>, <code>MessageLogger</code>, <code>WhosWatching</code> ждут реконнекта.';
+      }
+      gwBanner.style.display = (STATE.ca_installed && (STATE.phoenix_running || sp.conflict) && !st.gateway_connected) ? 'flex' : 'none';
       const showRejoin = !!(st.pending_voice_rejoin && st.last_voice_chan);
       document.getElementById('rejoin-banner').style.display = showRejoin ? 'flex' : 'none';
       if (showRejoin) document.getElementById('rejoin-label').textContent = st.last_voice_label || st.last_voice_chan;

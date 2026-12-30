@@ -229,7 +229,7 @@ func LaunchPhoenix(exePath string, proxyPort int, certBundlePath string, restart
 	}
 
 	if restartIfRunning {
-		killCmd := exec.Command("taskkill", "/F", "/IM", filepath.Base(exePath))
+		killCmd := exec.Command("taskkill", "/F", "/T", "/IM", filepath.Base(exePath))
 		killCmd.SysProcAttr = &syscall.SysProcAttr{HideWindow: true}
 		_ = killCmd.Run()
 		time.Sleep(1200 * time.Millisecond)
@@ -239,7 +239,7 @@ func LaunchPhoenix(exePath string, proxyPort int, certBundlePath string, restart
 	cmd := exec.Command(exePath)
 	cmd.Dir = filepath.Dir(exePath)
 
-	env := make([]string, 0, len(os.Environ())+8)
+	env := make([]string, 0, len(os.Environ())+12)
 	for _, kv := range os.Environ() {
 		upper := strings.ToUpper(kv)
 		if strings.HasPrefix(upper, "HTTP_PROXY=") ||
@@ -253,9 +253,13 @@ func LaunchPhoenix(exePath string, proxyPort int, certBundlePath string, restart
 	}
 	env = append(env,
 		"HTTP_PROXY="+proxyURL,
+		"http_proxy="+proxyURL,
 		"HTTPS_PROXY="+proxyURL,
+		"https_proxy="+proxyURL,
 		"ALL_PROXY="+proxyURL,
+		"all_proxy="+proxyURL,
 		"NO_PROXY=127.0.0.1,localhost",
+		"no_proxy=127.0.0.1,localhost",
 	)
 	if certBundlePath != "" {
 		env = append(env, "SSL_CERT_FILE="+certBundlePath)

@@ -30,6 +30,7 @@ func main() {
 	noBrowser := flag.Bool("no-browser", false, "Do not automatically open the dashboard in browser")
 	installCA := flag.Bool("install-ca", false, "Install FoundPhoenix Root CA into Windows CurrentUser store and exit")
 	uninstallCA := flag.Bool("uninstall-ca", false, "Uninstall FoundPhoenix Root CA from Windows CurrentUser store and exit")
+	restorePAC := flag.Bool("restore-pac", false, "Restore original Windows AutoConfigURL PAC setting and exit")
 	phoenixPath := flag.String("phoenix-path", "", "Override path to DiscordDevelopment.exe")
 	flag.Parse()
 
@@ -55,7 +56,7 @@ func main() {
 	}
 
 	// Single-instance check: if FoundPhoenix is already running, just open the dashboard instead of crashing!
-	if !*installCA && !*uninstallCA {
+	if !*installCA && !*uninstallCA && !*restorePAC {
 		snapCheck := cfg.Snapshot()
 		existingURL := fmt.Sprintf("http://127.0.0.1:%d", snapCheck.DashboardPort)
 		cli := &http.Client{Timeout: 800 * time.Millisecond, Transport: &http.Transport{Proxy: nil}}
@@ -90,8 +91,17 @@ func main() {
 		return
 	}
 
-	st := store.New(dataDir)
 	snap := cfg.Snapshot()
+	pacMgr := winapi.NewPACChainManager(dataDir, snap.ProxyPort, snap.DashboardPort)
+	if *restorePAC {
+		if err := pacMgr.Restore(); err != nil {
+			log.Fatalf("Restore PAC failed: %v", err)
+		}
+		fmt.Println("Original Windows PAC setting restored successfully.")
+		return
+	}
+
+	st := store.New(dataDir)
 	dashURL := fmt.Sprintf("http://127.0.0.1:%d", snap.DashboardPort)
 
 	var winMgr *winapi.Manager
@@ -279,12 +289,32 @@ func main() {
 	// Start RPC manager
 	rpcCli.Start()
 
-	// Start Dashboard web server
+	// Start Dashboard web server (also serves /proxy.pac for Windows PAC chaining)
 	dashAddr := fmt.Sprintf("127.0.0.1:%d", snap.DashboardPort)
-	webSrv := web.NewServer(dashAddr, cfg, st, ca, engine, cmds, rpcCli, paletteMgr.Refresh)
+	webSrv := web.NewServer(dashAddr, cfg, st, ca, engine, cmds, rpcCli, pacMgr, paletteMgr.Refresh)
 	if err := webSrv.Start(); err != nil {
 		log.Fatalf("Dashboard failed to start on %s: %v", dashAddr, err)
 	}
+
+	// If Windows has an external AutoConfigURL (e.g. Nebula / VPN split-tunnel PAC),
+	// Phoenix's WinHTTP resolver overrides HTTPS_PROXY and goes DIRECT.
+	// Transparently chain it via FoundPhoenix's /proxy.pac while keeping the original PAC intact for all other domains.
+	if chained, err := pacMgr.SyncIfNeeded(); err != nil {
+		log.Printf("[SysProxy] Warning: failed to chain Windows PAC: %v", err)
+	} else if chained {
+		log.Printf("[SysProxy] Windows PAC chaining active (original PAC preserved for all non-Discord sites)")
+	}
+
+	cleanup := func() {
+		log.Println("[FoundPhoenix] Shutting down and saving state...")
+		if err := pacMgr.Restore(); err != nil {
+			log.Printf("[SysProxy] Warning: failed to restore Windows PAC: %v", err)
+		}
+		rpcCli.Stop()
+		_ = proxySrv.Close()
+		st.Save()
+	}
+	winapi.RegisterConsoleCloseHandler(cleanup)
 
 	fmt.Println("===================================================")
 	fmt.Println("  FoundPhoenix — Custom Mod Suite for Discord Phoenix")
@@ -318,8 +348,5 @@ func main() {
 	signal.Notify(sigCh, os.Interrupt, syscall.SIGTERM)
 	<-sigCh
 
-	log.Println("[FoundPhoenix] Shutting down and saving state...")
-	rpcCli.Stop()
-	_ = proxySrv.Close()
-	st.Save()
+	cleanup()
 }

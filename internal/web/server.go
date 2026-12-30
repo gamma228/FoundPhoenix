@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io/fs"
 	"log"
+	"net"
 	"net/http"
 
 	"foundphoenix/internal/certs"
@@ -28,10 +29,11 @@ type Server struct {
 	engine          *plugins.Engine
 	cmds            *commands.Handler
 	rpcCli          *rpc.Client
+	pacMgr          *winapi.PACChainManager
 	onOverlayUpdate func()
 }
 
-func NewServer(addr string, cfg *config.Config, st *store.Store, ca *certs.Manager, eng *plugins.Engine, cmds *commands.Handler, rpcCli *rpc.Client, onOverlayUpdate func()) *Server {
+func NewServer(addr string, cfg *config.Config, st *store.Store, ca *certs.Manager, eng *plugins.Engine, cmds *commands.Handler, rpcCli *rpc.Client, pacMgr *winapi.PACChainManager, onOverlayUpdate func()) *Server {
 	return &Server{
 		addr:            addr,
 		cfg:             cfg,
@@ -40,6 +42,7 @@ func NewServer(addr string, cfg *config.Config, st *store.Store, ca *certs.Manag
 		engine:          eng,
 		cmds:            cmds,
 		rpcCli:          rpcCli,
+		pacMgr:          pacMgr,
 		onOverlayUpdate: onOverlayUpdate,
 	}
 }
@@ -53,6 +56,7 @@ func (s *Server) Start() error {
 	}
 	mux.Handle("/", http.FileServer(http.FS(sub)))
 
+	mux.HandleFunc("/proxy.pac", s.handleProxyPAC)
 	mux.HandleFunc("/api/state", s.handleState)
 	mux.HandleFunc("/api/events", s.handleSSE)
 	mux.HandleFunc("/api/plugins/toggle", s.handleTogglePlugin)
@@ -63,6 +67,8 @@ func (s *Server) Start() error {
 	mux.HandleFunc("/api/actions/install-ca", s.handleInstallCA)
 	mux.HandleFunc("/api/actions/uninstall-ca", s.handleUninstallCA)
 	mux.HandleFunc("/api/actions/launch-phoenix", s.handleLaunchPhoenix)
+	mux.HandleFunc("/api/actions/chain-pac", s.handleChainPAC)
+	mux.HandleFunc("/api/actions/restore-pac", s.handleRestorePAC)
 	mux.HandleFunc("/api/actions/clear-logs", s.handleClearLogs)
 	mux.HandleFunc("/api/actions/reset-overlay", s.handleResetOverlay)
 	mux.HandleFunc("/api/logger/dismiss", s.handleLoggerDismiss)
@@ -70,9 +76,13 @@ func (s *Server) Start() error {
 	mux.HandleFunc("/api/actions/voice-rejoin", s.handleVoiceRejoin)
 	mux.HandleFunc("/api/actions/voice-rejoin-dismiss", s.handleVoiceRejoinDismiss)
 
+	ln, err := net.Listen("tcp", s.addr)
+	if err != nil {
+		return err
+	}
 	log.Printf("[Dashboard] http://%s", s.addr)
 	go func() {
-		if err := http.ListenAndServe(s.addr, mux); err != nil {
+		if err := http.Serve(ln, mux); err != nil {
 			log.Printf("[Dashboard] server error: %v", err)
 		}
 	}()
@@ -85,15 +95,55 @@ func writeJSON(w http.ResponseWriter, status int, v any) {
 	_ = json.NewEncoder(w).Encode(v)
 }
 
+func (s *Server) handleProxyPAC(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Content-Type", "application/x-ns-proxy-autoconfig")
+	w.Header().Set("Cache-Control", "no-store, max-age=0")
+	if s.pacMgr == nil {
+		snap := s.cfg.Snapshot()
+		_, _ = w.Write([]byte(winapi.BuildChainedPACScript(snap.ProxyPort, "", "")))
+		return
+	}
+	_, _ = w.Write([]byte(s.pacMgr.ServePACScript()))
+}
+
+func (s *Server) handleChainPAC(w http.ResponseWriter, r *http.Request) {
+	if s.pacMgr == nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "PAC manager unavailable"})
+		return
+	}
+	if err := s.pacMgr.ForceChain(); err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "sysproxy": s.pacMgr.Status()})
+}
+
+func (s *Server) handleRestorePAC(w http.ResponseWriter, r *http.Request) {
+	if s.pacMgr == nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "PAC manager unavailable"})
+		return
+	}
+	if err := s.pacMgr.Restore(); err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "sysproxy": s.pacMgr.Status()})
+}
+
 func (s *Server) handleState(w http.ResponseWriter, r *http.Request) {
 	snap := s.cfg.Snapshot()
 	dash := s.store.GetSnapshotForDashboard()
+	var sysProxy winapi.PACChainStatus
+	if s.pacMgr != nil {
+		sysProxy = s.pacMgr.Status()
+	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"config":          snap,
 		"catalog":         config.Catalog(),
 		"ca_installed":    s.ca.IsInstalledInWindowsStore(),
 		"ca_cert_path":    s.ca.CertPath(),
 		"phoenix_running": winapi.IsPhoenixRunning(snap.PhoenixExePath),
+		"sysproxy":        sysProxy,
 		"dashboard":       dash,
 	})
 }
@@ -263,6 +313,12 @@ func (s *Server) handleLaunchPhoenix(w http.ResponseWriter, r *http.Request) {
 	}
 	_ = json.NewDecoder(r.Body).Decode(&req)
 	snap := s.cfg.Snapshot()
+	if s.pacMgr != nil {
+		if _, err := s.pacMgr.SyncIfNeeded(); err != nil {
+			log.Printf("[SysProxy] SyncIfNeeded before launch failed: %v", err)
+		}
+	}
+	log.Printf("[Launcher] Launching Phoenix (restart=%v): %s", req.Restart, snap.PhoenixExePath)
 	if err := winapi.LaunchPhoenix(snap.PhoenixExePath, snap.ProxyPort, s.ca.BundlePath(), req.Restart); err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
 		return

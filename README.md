@@ -61,6 +61,7 @@ FoundPhoenix.exe --no-browser      # Не открывать браузер пр
 FoundPhoenix.exe --phoenix-path=.. # Указать путь к DiscordDevelopment.exe
 FoundPhoenix.exe --install-ca      # Установить локальный Root CA и выйти
 FoundPhoenix.exe --uninstall-ca    # Полностью удалить локальный Root CA из Windows
+FoundPhoenix.exe --restore-pac     # Восстановить исходный системный PAC Windows и выйти
 ```
 
 ---
