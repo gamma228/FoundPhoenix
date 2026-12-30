@@ -11,6 +11,7 @@ import (
 	"net/url"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/gorilla/websocket"
 	"github.com/klauspost/compress/zstd"
@@ -151,9 +152,10 @@ func (p *Server) handleWebSocket(w http.ResponseWriter, r *http.Request, targetH
 	}
 
 	dialer := websocket.Dialer{
-		TLSClientConfig: &tls.Config{MinVersion: tls.VersionTLS12},
-		ReadBufferSize:  64 * 1024,
-		WriteBufferSize: 64 * 1024,
+		TLSClientConfig:  &tls.Config{MinVersion: tls.VersionTLS12},
+		HandshakeTimeout: 15 * time.Second,
+		ReadBufferSize:   64 * 1024,
+		WriteBufferSize:  64 * 1024,
 	}
 
 	upstreamConn, upResp, err := dialer.Dial(upstreamURL.String(), upHeader)

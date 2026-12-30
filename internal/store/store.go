@@ -177,6 +177,8 @@ type SSEEvent struct {
 }
 
 type persistedState struct {
+	SelfID             string                           `json:"self_id,omitempty"`
+	SelfUsername       string                           `json:"self_username,omitempty"`
 	LoggedEvents       []LoggedEvent                    `json:"logged_events"`
 	PersistedDeleted   map[string]*PersistedDeletedMsg  `json:"persisted_deleted"`
 	PersistedEdits     map[string]*PersistedEditHistory `json:"persisted_edits"`
@@ -294,6 +296,12 @@ func (s *Store) load() {
 	if err := json.Unmarshal(data, &ps); err != nil {
 		return
 	}
+	if ps.SelfID != "" {
+		s.SelfID = ps.SelfID
+	}
+	if ps.SelfUsername != "" {
+		s.SelfUsername = ps.SelfUsername
+	}
 	s.LoggedEvents = ps.LoggedEvents
 	if ps.PersistedDeleted != nil {
 		s.PersistedDeleted = ps.PersistedDeleted
@@ -333,6 +341,8 @@ func (s *Store) Save() {
 
 	s.mu.RLock()
 	ps := persistedState{
+		SelfID:             s.SelfID,
+		SelfUsername:       s.SelfUsername,
 		LoggedEvents:       s.LoggedEvents,
 		PersistedDeleted:   s.PersistedDeleted,
 		PersistedEdits:     s.PersistedEdits,

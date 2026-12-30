@@ -104,7 +104,7 @@ func (e *Engine) getHighestRoleTag(guildID string, roleIDs []any) string {
 	if len(runes) > 14 {
 		bestName = string(runes[:13]) + "…"
 	}
-	return "[" + bestName + "]"
+	return "\u200b[" + bestName + "]"
 }
 
 func stripTrailingBadges(s string) string {
@@ -117,14 +117,11 @@ func stripTrailingBadges(s string) string {
 				changed = true
 			}
 		}
-		// Strip previously appended " [Role]" tag if present at end
+		// Only strip role tags that FoundPhoenix itself added (prefixed with zero-width space \u200b)
 		if strings.HasSuffix(s, "]") {
-			if idx := strings.LastIndex(s, " ["); idx > 0 {
-				tag := s[idx+2 : len(s)-1]
-				if len([]rune(tag)) <= 15 && !strings.Contains(tag, "[") {
-					s = s[:idx]
-					changed = true
-				}
+			if idx := strings.LastIndex(s, " \u200b["); idx > 0 {
+				s = s[:idx]
+				changed = true
 			}
 		}
 		if !changed {

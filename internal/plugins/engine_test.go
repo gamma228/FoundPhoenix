@@ -402,3 +402,55 @@ func TestNativeInGUIEnhancers(t *testing.T) {
 		}
 	}
 }
+
+type captureBridge struct {
+	connected bool
+	sent      [][]byte
+}
+
+func (c *captureBridge) SendToUpstream(p []byte) error {
+	cp := append([]byte(nil), p...)
+	c.sent = append(c.sent, cp)
+	return nil
+}
+func (c *captureBridge) SendToClient(p []byte) error { return nil }
+func (c *captureBridge) IsConnected() bool           { return c.connected }
+
+func TestFakeDeafenEchoGuardAndResumeFallback(t *testing.T) {
+	eng, cfg, st := setupTestEngine(t)
+
+	// 1. Token SelfID decode works when SelfID is empty (after RESUME)
+	st.WithLock(func(s *store.Store) { s.SelfID = "" })
+	// Base64("1469454078718251108") = MTQ2OTQ1NDA3ODcxODI1MTEwOA
+	req := httptest.NewRequest(http.MethodGet, "https://discord.com/api/v9/users/@me/channels", nil)
+	req.Header.Set("Authorization", "MTQ2OTQ1NDA3ODcxODI1MTEwOA.fake.sig")
+	eng.OnRESTRequest(req, nil)
+	if got := st.GetStats()["self_id"].(string); got != "1469454078718251108" {
+		t.Fatalf("expected SelfID decoded from token, got %q", got)
+	}
+
+	// 2. ReapplyFakeDeafen works even when lastVoice == nil via ActiveVoiceChan fallback
+	cb := &captureBridge{connected: true}
+	eng.OnGatewayConnected(cb, "wss://gateway.discord.gg")
+	st.WithLock(func(s *store.Store) {
+		s.ActiveVoiceGuild = "g1"
+		s.ActiveVoiceChan = "vc99"
+	})
+	_ = cfg.SetPlugin("FakeDeafen", true)
+	eng.ReapplyFakeDeafen()
+	if len(cb.sent) != 1 || !strings.Contains(string(cb.sent[0]), `"self_deaf":true`) || !strings.Contains(string(cb.sent[0]), `"vc99"`) {
+		t.Fatalf("expected FakeDeafen fallback op 4 to send self_deaf:true for vc99, got %v", cb.sent)
+	}
+
+	// 3. Server echo VOICE_STATE_UPDATE for selfID with self_deaf:true is rewritten back to self_deaf:false for Phoenix!
+	echo := []byte(`{"op":0,"t":"VOICE_STATE_UPDATE","s":50,"d":{"guild_id":"g1","channel_id":"vc99","user_id":"1469454078718251108","self_deaf":true,"self_mute":false}}`)
+	outEcho, drop, _ := eng.OnGatewayServerEvent(echo)
+	if drop || !strings.Contains(string(outEcho), `"self_deaf":false`) {
+		t.Fatalf("expected FakeDeafen echo guard to rewrite self_deaf:false for Phoenix, got %s", string(outEcho))
+	}
+
+	// 4. Clan tag in real nickname is preserved by stripTrailingBadges
+	if got := stripTrailingBadges("Dima [RU] 🖥️"); got != "Dima [RU]" {
+		t.Fatalf("stripTrailingBadges ate real user clan tag: got %q", got)
+	}
+}

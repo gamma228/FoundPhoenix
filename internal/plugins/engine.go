@@ -2,6 +2,7 @@ package plugins
 
 import (
 	"bytes"
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -119,13 +120,58 @@ func (e *Engine) SendVoiceState(guildID, channelID string, selfMute, selfDeaf bo
 }
 
 func (e *Engine) ReapplyFakeDeafen() {
-	e.lastVoiceMu.Lock()
-	if e.lastVoice == nil {
-		e.lastVoiceMu.Unlock()
+	e.bridgeMu.RLock()
+	b := e.bridge
+	e.bridgeMu.RUnlock()
+	if b == nil || !b.IsConnected() {
+		if e.cfg.IsEnabled("FakeDeafen") {
+			e.toast("FakeDeafen — нет связи с Gateway", "Нажми «Перезапустить Phoenix» в дашборде, чтобы прокси переподключился")
+		}
 		return
 	}
-	cp := deepCloneMap(e.lastVoice)
+
+	e.lastVoiceMu.Lock()
+	var cp map[string]any
+	if e.lastVoice != nil {
+		cp = deepCloneMap(e.lastVoice)
+	}
 	e.lastVoiceMu.Unlock()
+
+	// Fallback if Phoenix resumed session or joined VC before FoundPhoenix restarted
+	if cp == nil {
+		var gid, cid string
+		var sm, sd bool
+		e.store.WithRLock(func(st *store.Store) {
+			gid = st.ActiveVoiceGuild
+			cid = st.ActiveVoiceChan
+			if cid == "" && st.SelfID != "" {
+				if vs, ok := st.VoiceStates[st.SelfID]; ok && vs.ChannelID != "" {
+					gid = vs.GuildID
+					cid = vs.ChannelID
+					sm = vs.SelfMute
+					sd = vs.SelfDeaf
+				}
+			}
+		})
+		if cid == "" {
+			return // Not currently in a voice channel; will apply automatically upon joining
+		}
+		var gVal any = gid
+		if gid == "" {
+			gVal = nil
+		}
+		cp = map[string]any{
+			"guild_id":   gVal,
+			"channel_id": cid,
+			"self_mute":  sm,
+			"self_deaf":  sd,
+		}
+	}
+
+	// Don't send if we already left voice
+	if ch, _ := cp["channel_id"].(string); ch == "" {
+		return
+	}
 
 	if e.cfg.IsEnabled("FakeDeafen") {
 		cp["self_deaf"] = true
@@ -134,11 +180,8 @@ func (e *Engine) ReapplyFakeDeafen() {
 		}
 	}
 	raw, _ := json.Marshal(map[string]any{"op": 4, "d": cp})
-	e.bridgeMu.RLock()
-	b := e.bridge
-	e.bridgeMu.RUnlock()
-	if b != nil && b.IsConnected() {
-		_ = b.SendToUpstream(raw)
+	if err := b.SendToUpstream(raw); err != nil {
+		log.Printf("[FakeDeafen] send op 4 failed: %v", err)
 	}
 }
 
@@ -285,10 +328,48 @@ var (
 	reTimeAt      = regexp.MustCompile(`@(?:at|time)\((\d{1,2}):(\d{2})\)`)
 )
 
+func decodeSelfIDFromToken(tok string) string {
+	dot := strings.IndexByte(tok, '.')
+	if dot <= 0 {
+		return ""
+	}
+	part := tok[:dot]
+	raw, err := base64.RawStdEncoding.DecodeString(part)
+	if err != nil {
+		raw, err = base64.StdEncoding.DecodeString(part)
+		if err != nil {
+			return ""
+		}
+	}
+	id := strings.TrimSpace(string(raw))
+	if len(id) < 15 || len(id) > 22 {
+		return ""
+	}
+	for _, r := range id {
+		if r < '0' || r > '9' {
+			return ""
+		}
+	}
+	return id
+}
+
 func (e *Engine) OnRESTRequest(req *http.Request, body []byte) ([]byte, *http.Response, bool) {
 	if auth := req.Header.Get("Authorization"); auth != "" && !strings.HasPrefix(auth, "Bot ") {
 		prev := e.store.GetAuthToken()
 		e.store.SetAuthToken(auth)
+		// Immediately populate SelfID from token even if Gateway resumed without READY!
+		var curSelf string
+		e.store.WithRLock(func(st *store.Store) { curSelf = st.SelfID })
+		if curSelf == "" {
+			if decoded := decodeSelfIDFromToken(auth); decoded != "" {
+				e.store.WithLock(func(st *store.Store) {
+					if st.SelfID == "" {
+						st.SelfID = decoded
+					}
+				})
+				e.store.MarkDirty()
+			}
+		}
 		if prev == "" {
 			go e.hydrateMissingGuilds()
 		}
@@ -640,7 +721,39 @@ func (e *Engine) OnGatewayServerEvent(payload []byte) ([]byte, bool, [][]byte) {
 
 	case "VOICE_STATE_UPDATE":
 		e.handleVoiceStateUpdate(d)
+		vsMod := false
+		// FakeDeafen echo guard: when Discord echoes our own self_deaf:true back to Phoenix,
+		// restore our real local self_deaf/self_mute in the downstream frame so Phoenix keeps playing audio locally
+		// and does not try to undo FakeDeafen!
+		if e.cfg.IsEnabled("FakeDeafen") {
+			uid, _ := d["user_id"].(string)
+			var selfID string
+			e.store.WithRLock(func(st *store.Store) { selfID = st.SelfID })
+			if uid != "" && uid == selfID {
+				realDeaf := false
+				realMute := false
+				e.lastVoiceMu.Lock()
+				if e.lastVoice != nil {
+					realDeaf, _ = e.lastVoice["self_deaf"].(bool)
+					realMute, _ = e.lastVoice["self_mute"].(bool)
+				}
+				e.lastVoiceMu.Unlock()
+				if curDeaf, _ := d["self_deaf"].(bool); curDeaf != realDeaf {
+					d["self_deaf"] = realDeaf
+					vsMod = true
+				}
+				if e.cfg.Snapshot().FakeDeafenAlsoMute {
+					if curMute, _ := d["self_mute"].(bool); curMute != realMute {
+						d["self_mute"] = realMute
+						vsMod = true
+					}
+				}
+			}
+		}
 		if e.decorateAnyJSON(d) {
+			vsMod = true
+		}
+		if vsMod {
 			frame["d"] = d
 			if out, err := json.Marshal(frame); err == nil {
 				return out, false, nil

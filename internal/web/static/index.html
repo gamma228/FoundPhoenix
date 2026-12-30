@@ -252,6 +252,11 @@
       <button class="btn primary" onclick="installCA()">Установить CA</button>
     </div>
 
+    <div id="gw-banner" class="banner" style="display:none">
+      <div>⚠️ <strong>Phoenix работает без подключения к Gateway прокси</strong> (часто бывает после сна ПК или переключения VPN) — плагины <code>FakeDeafen</code>, <code>MessageLogger</code>, <code>WhosWatching</code> ждут реконнекта.</div>
+      <button class="btn primary" onclick="launchPhoenix(true)">Перезапустить Phoenix</button>
+    </div>
+
     <div id="rejoin-banner" class="banner ok" style="display:none">
       <div>🔊 <strong>VoiceRejoin:</strong> В прошлой сессии ты был в <strong id="rejoin-label">—</strong>. Вернуться в этот голосовой канал?</div>
       <div style="display:flex;gap:8px;flex-shrink:0">
@@ -528,6 +533,7 @@
       document.getElementById('dot-ca').className = 'dot ' + (STATE.ca_installed ? 'ok' : '');
       document.getElementById('txt-ca').textContent = STATE.ca_installed ? 'Root CA: установлен' : 'Root CA: не установлен';
       document.getElementById('ca-banner').style.display = STATE.ca_installed ? 'none' : 'flex';
+      document.getElementById('gw-banner').style.display = (STATE.ca_installed && STATE.phoenix_running && !st.gateway_connected) ? 'flex' : 'none';
       const showRejoin = !!(st.pending_voice_rejoin && st.last_voice_chan);
       document.getElementById('rejoin-banner').style.display = showRejoin ? 'flex' : 'none';
       if (showRejoin) document.getElementById('rejoin-label').textContent = st.last_voice_label || st.last_voice_chan;
