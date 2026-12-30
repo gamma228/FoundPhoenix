@@ -126,22 +126,28 @@ func Catalog() []PluginMeta {
 }
 
 func detectDefaultPhoenixPath() string {
+	exeDir := ""
+	if ex, err := os.Executable(); err == nil {
+		exeDir = filepath.Dir(ex)
+	}
 	home, _ := os.UserHomeDir()
 	localAppData := os.Getenv("LOCALAPPDATA")
 	candidates := []string{
-		filepath.Join(home, "Desktop", "Phoenix", "DiscordDevelopment.exe"),
+		filepath.Join(exeDir, "DiscordDevelopment.exe"),
+		filepath.Join(exeDir, "Phoenix", "DiscordDevelopment.exe"),
+		"DiscordDevelopment.exe",
 		filepath.Join(localAppData, "DiscordPhoenix", "DiscordDevelopment.exe"),
 		filepath.Join(localAppData, "DiscordDevelopment", "DiscordDevelopment.exe"),
-		"DiscordDevelopment.exe",
+		filepath.Join(home, "Desktop", "Phoenix", "DiscordDevelopment.exe"),
 	}
 	for _, p := range candidates {
 		if p != "" {
-			if _, err := os.Stat(p); err == nil {
+			if info, err := os.Stat(p); err == nil && !info.IsDir() {
 				return p
 			}
 		}
 	}
-	return filepath.Join(home, "Desktop", "Phoenix", "DiscordDevelopment.exe")
+	return ""
 }
 
 func Default(path string) *Config {
